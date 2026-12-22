@@ -47,7 +47,7 @@ torch==2.13.0+cu126
 torchvision==0.28.0+cu126
 torchdiffeq==0.2.5
 torchsde==0.2.6
-transformers==5.14.1   # 5.x required: gradio 6 forces hub 1.x, which no transformers 4.x accepts
+transformers==5.25.0   # 5.x required: gradio 6 forces hub 1.x, which no transformers 4.x accepts
 httpx>=0.26
 pillow-avif-plugin==1.4.3
 diffusers==0.39.0
