@@ -67,7 +67,7 @@
         }
         const rows = runs.map(r => {
             const tr = document.createElement('tr');
-            const kept = gb(r.kept) + (r.raised ? ', raised from ' + gb(r.setting) : ', your setting');
+            const kept = gb(r.kept) + (r.raised ? ', raised by ' + Math.round(r.kept - r.setting) + ' MB' : ', your setting');
             for (const text of [r.size, kept, gb(r.peak) + ' of ' + gb(r.total)]) {
                 tr.insertCell().textContent = text;
             }
