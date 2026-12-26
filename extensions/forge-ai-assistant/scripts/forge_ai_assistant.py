@@ -1343,23 +1343,22 @@ def _prune_default_values(snapshots):
 
 
 def _session_save(state):
-    # Keep one generation of backup: a save from a fresh/near-default page must
-    # never be able to DESTROY the previous real session. Only rotate when the
-    # incoming state is not obviously poorer than what it replaces (fewer tabs
-    # or dramatically fewer captured controls == suspicious downgrade; keep the
-    # old file as .prev either way so recovery is always possible).
+    # Keep one generation of backup, rotated on EVERY save: .prev is always the
+    # state as it was immediately before this write, so a bad save is one file
+    # away from being undone.
     try:
         if os.path.exists(SESSION_FILE):
             with open(SESSION_FILE, "r", encoding="utf-8") as f:
                 old = json.load(f)
             old_tabs = old.get("uiSnapshots") or {}
             new_tabs = state.get("uiSnapshots") or {}
-            old_n = sum(len(v) for v in old_tabs.values())
-            new_n = sum(len(v) for v in new_tabs.values())
-            if len(old_tabs) > len(new_tabs) or new_n < old_n // 2:
-                # downgrade-looking save: preserve the richer state as .prev
-                with open(SESSION_FILE + ".prev", "w", encoding="utf-8") as f:
-                    json.dump(old, f)
+            # Rotating only on downgrade-shaped saves was not enough: because the
+            # merge below lets one touched tab overwrite that same tab, a page
+            # carrying defaults (a reload that landed on mode defaults, an
+            # automated check) replaces real values while looking perfectly
+            # normal, and nothing was preserved.
+            with open(SESSION_FILE + ".prev", "w", encoding="utf-8") as f:
+                json.dump(old, f)
             # MERGE per tab rather than replace. The page can only ever capture
             # the tab that is mounted, so a save legitimately carries a SUBSET
             # of what the user has configured; writing it verbatim quietly threw
