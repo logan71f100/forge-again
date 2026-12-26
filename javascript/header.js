@@ -37,7 +37,7 @@
         const parts = root.querySelectorAll('#forge_vae_te .token').length;
         setText(root.querySelector('#fh_parts_sum'), parts ? parts + ' selected' : 'Built into the model');
 
-        const level = root.querySelector('#forge_boost_level input')?.value || 'Off';
+        const level = root.querySelector('#forge_boost_level input')?.value.split(':')[0] || 'Off';
         root.classList.toggle('fh-boost-off', level === 'Off');
 
         const range = root.querySelector('#forge_gpu_weights input[type=range]');

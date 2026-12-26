@@ -44,16 +44,18 @@ forge_unet_storage_dtype_options = {
 module_list = {}
 
 SPEED_LEVELS = {'Light': 0.08, 'Balanced': 0.12, 'Fast': 0.2}
+SPEED_CHOICES = [('Off: every step in full', 'Off'), ('Light: smallest change to the picture', 'Light'),
+                 ('Balanced: recommended for Flux', 'Balanced'), ('Fast: may lose fine detail', 'Fast')]
 
 
-def make_speed_boost_controls():
+def make_speed_boost_controls(render=True):
     # The labels are what saved profiles, sessions and the API know these by.
     return [
-        gr.Checkbox(False, label='First Block Cache', elem_classes=['fh-sr']),
-        gr.Slider(label='Residual difference threshold', minimum=0.0, maximum=1.0, step=0.01, value=0.12),
-        gr.Slider(label='Start (fraction of the run)', minimum=0.0, maximum=1.0, step=0.01, value=0.15),
-        gr.Slider(label='End (fraction of the run)', minimum=0.0, maximum=1.0, step=0.01, value=1.0),
-        gr.Slider(label='Max consecutive skips', minimum=-1, maximum=10, step=1, value=-1),
+        gr.Checkbox(False, label='First Block Cache', elem_classes=['fh-sr'], render=render),
+        gr.Slider(label='Residual difference threshold', minimum=0.0, maximum=1.0, step=0.01, value=0.12, render=render),
+        gr.Slider(label='Start (fraction of the run)', minimum=0.0, maximum=1.0, step=0.01, value=0.15, render=render),
+        gr.Slider(label='End (fraction of the run)', minimum=0.0, maximum=1.0, step=0.01, value=1.0, render=render),
+        gr.Slider(label='Max consecutive skips', minimum=-1, maximum=10, step=1, value=-1, render=render),
     ]
 
 
@@ -98,8 +100,8 @@ def _panel_button(title, summary_id, meter=False):
                    f'<b id="{summary_id}"></b>{bar}</span></button>')
 
 
-def _heading(title, hint, mode='', extra=''):
-    return gr.HTML(f'<b>{title}</b><p>{hint}</p>{extra}', elem_classes=['fh-head', mode])
+def _heading(title, hint, mode=''):
+    return gr.HTML(f'<b>{title}</b><p>{hint}</p>', elem_classes=['fh-head', mode])
 
 
 def bind_to_opts(comp, k, save=False, callback=None):
@@ -183,9 +185,9 @@ def make_checkpoint_manager_ui():
     with gr.Column(elem_classes=['fh-wrap'], min_width=0):
         _panel_button('Speed and memory', 'fh_mem_sum', meter=True)
         with gr.Column(elem_classes=['fh-pop']):
-            _heading('GPU memory for the model', 'The rest is kept free for making the image. Was "GPU Weights (MB)".', 'fh-gpu',
-                     '<p id="fh_mem_split"></p><p id="fh_mem_low" role="status" hidden>Too little left for making the image. Generation can be about 10 times slower.</p>')
+            _heading('GPU memory for the model', 'The rest is kept free for making the image. Was "GPU Weights (MB)".', 'fh-gpu')
             ui_forge_inference_memory = gr.Slider(label="GPU Weights (MB)", elem_id="forge_gpu_weights", value=lambda: total_vram - shared.opts.forge_inference_memory, minimum=0, maximum=int(memory_management.total_vram), step=1)
+            gr.HTML('<p id="fh_mem_split"></p><p id="fh_mem_low" role="status" hidden>Too little left for making the image. Generation can be about 10 times slower.</p>', elem_classes=['fh-gpu', 'fh-note'])
             gr.HTML('<b>Recent images</b><table><thead><tr><th>Size</th><th>Kept free</th><th>Peak use</th></tr></thead><tbody id="fh_runs"></tbody></table>'
                     '<p>Forge checks this before every image and keeps more memory free when a big one needs it.</p>', elem_classes=['fh-head'])
 
@@ -198,13 +200,21 @@ def make_checkpoint_manager_ui():
             _heading('Clip skip', "Leave at 1 unless the model's page asks for 2.", 'fh-sd')
             ui_clip_skip = gr.Slider(label="Clip skip", value=lambda: shared.opts.CLIP_stop_at_last_layers, **{"minimum": 1, "maximum": 12, "step": 1})
 
-            _heading('Speed boost', 'Skips most of the work on steps where the picture has barely changed. Light changes the picture least, '
-                                    'Balanced is recommended for Flux, Fast may lose fine detail. Was "First Block Cache" on each tab.')
+            _heading('Speed boost', 'Skips most of the work on steps where the picture has barely changed. Was "First Block Cache" on each tab.')
             # derived from the controls below, so it is not a setting of its own
-            boost_level = gr.Dropdown(label="Speed boost", value='Off', choices=['Off', *SPEED_LEVELS], allow_custom_value=True, elem_id="forge_boost_level", elem_classes=['fh-derived'])
+            boost_level = gr.Dropdown(label="Speed boost", value='Off', choices=SPEED_CHOICES, allow_custom_value=True, elem_id="forge_boost_level", elem_classes=['fh-derived'])
             gr.HTML('<button type="button" class="fh-tune-toggle" aria-expanded="false">Fine-tune</button>', elem_classes=['fh-tune-row'])
             with gr.Column(elem_classes=['fh-tune']):
-                ui_speed_boost = make_speed_boost_controls()
+                ui_speed_boost = make_speed_boost_controls(render=False)
+                ui_speed_boost[0].render()
+                for comp, (title, hint) in zip(ui_speed_boost[1:], (
+                    ('Skip when the change is under', 'Higher is faster and loses more detail. Was "Residual difference threshold".'),
+                    ('Start skipping at', 'The first steps set the composition, so they run in full. 0.15 is 15% of the steps. Was "Start".'),
+                    ('Stop skipping at', 'Lower it to run the last steps in full. Was "End".'),
+                    ('Most skips in a row', 'Set a limit if you see repeating texture. -1 is no limit. Was "Max consecutive skips".'),
+                )):
+                    _heading(title, hint)
+                    comp.render()
 
     boost_level.input(lambda level: _updates(speed_boost_values(level)), inputs=[boost_level], outputs=ui_speed_boost, queue=False, show_progress=False)
     for comp in ui_speed_boost:

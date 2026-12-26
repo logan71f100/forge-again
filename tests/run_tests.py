@@ -2134,12 +2134,21 @@ def check_ui_regression() -> None:
                 problems = []
                 page.click(".fh-wrap:has(#fh_mem_sum) .fh-open", timeout=15000)
                 page.wait_for_timeout(800)
+                covered = page.evaluate("""() => {
+                    const p = document.querySelector('.fh-shown .fh-pop'), r = p.getBoundingClientRect(), out = new Set();
+                    for (let x = r.x + 8; x < r.right - 20; x += 12) for (let y = r.y + 8; y < Math.min(r.bottom, innerHeight) - 8; y += 12) {
+                        const e = document.elementFromPoint(x, y);
+                        if (e && !p.contains(e)) out.add(e.closest('[id]')?.id || e.className);
+                    }
+                    return [...out]; }""")
+                if covered:
+                    problems.append(f"drawn over the open panel: {covered}")
                 if not page.is_visible("#fh_runs"):
                     problems.append("the Speed and memory panel did not open")
 
                 def _boost():
                     return page.evaluate("""() => ({
-                        level: document.querySelector('#forge_boost_level input').value,
+                        level: document.querySelector('#forge_boost_level input').value.split(':')[0],
                         on: document.querySelector('.fh-sr input').checked,
                         threshold: document.querySelector('.fh-tune input[type=range]').value})""")
 

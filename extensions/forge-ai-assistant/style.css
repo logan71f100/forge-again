@@ -248,11 +248,9 @@
    dropdown + save button stacked underneath */
 #fai-session-tools {
     display: flex;
-    flex-direction: column;
-    gap: 3px;
-    align-self: center;
-    flex: none;
-    margin: 4px 8px;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    flex: 1 0 100% !important;
 }
 
 #fai-restore-session {
@@ -279,7 +277,7 @@
 #fai-profile-select {
     flex: 1;
     min-width: 0;
-    max-width: 140px;
+    width: 180px;
     background: #1c1c24;
     color: #ccc;
     border: 1px solid #4a4a5a;
