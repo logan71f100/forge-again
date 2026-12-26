@@ -1658,6 +1658,24 @@ def check_ui_regression() -> None:
             page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
             page.on("pageerror", lambda e: console_errors.append(f"pageerror: {e}"))
 
+            def reload_page():
+                # A reload cuts the old page's open connections and gradio logs
+                # each as an error; drop those, keep the new page's.
+                before = len(console_errors)
+                cut = []
+
+                def navigated(frame):
+                    if frame == page.main_frame:
+                        cut.append(len(console_errors))
+
+                page.on("framenavigated", navigated)
+                try:
+                    page.reload(wait_until="domcontentloaded", timeout=120000)
+                finally:
+                    page.remove_listener("framenavigated", navigated)
+                if cut:
+                    del console_errors[before:cut[0]]
+
             try:
                 page.goto(base, wait_until="domcontentloaded", timeout=120000)
                 # Gradio hydrates after load; wait for a control to exist.
@@ -1932,7 +1950,7 @@ def check_ui_regression() -> None:
 
                     # --- and restore must put the nested tab back --------------
                     if saved is not None:
-                        page.reload(wait_until="domcontentloaded", timeout=120000)
+                        reload_page()
                         page.wait_for_timeout(4000)
                         page.click("#fai-restore-session", timeout=15000)
                         got = None
@@ -1967,7 +1985,7 @@ def check_ui_regression() -> None:
                     # lands. Reloading resets both at once, and re-opening
                     # img2img leaves the tab the following checks expect.
                     try:
-                        page.reload(wait_until="domcontentloaded", timeout=120000)
+                        reload_page()
                         page.wait_for_timeout(3000)
                         page.click('button[role=tab]:text-is("Img2img")', timeout=15000)
                         page.wait_for_timeout(2500)
