@@ -24,9 +24,9 @@ class FirstBlockCacheForForge(scripts.Script):
         return scripts.AlwaysVisible
 
     def ui(self, *args, **kwargs):
-        # The controls live in the top bar and serve both tabs. Without a UI
-        # (--nowebui) there is no bar, and the API still needs their defaults.
-        controls = main_entry.ui_speed_boost or main_entry.make_speed_boost_controls()
+        # These render in the top bar and serve both tabs, so nothing is drawn here.
+        # Without a UI (--nowebui) the same objects still give the API their defaults.
+        controls = main_entry.make_speed_boost_controls()
         enabled, threshold, start, end, max_consecutive = controls
 
         self.infotext_fields = [
@@ -48,14 +48,22 @@ class FirstBlockCacheForForge(scripts.Script):
             first_block_cache.disable()
             return
 
-        first_block_cache.configure(True, threshold=threshold, start=start, end=end, max_consecutive=max_consecutive)
+        first_block_cache.configure(
+            True,
+            threshold=threshold,
+            start=start,
+            end=end,
+            max_consecutive=max_consecutive,
+        )
 
-        p.extra_generation_params.update(dict(
-            fbcache_threshold=threshold,
-            fbcache_start=start,
-            fbcache_end=end,
-            fbcache_max_consecutive=max_consecutive,
-        ))
+        p.extra_generation_params.update(
+            dict(
+                fbcache_threshold=threshold,
+                fbcache_start=start,
+                fbcache_end=end,
+                fbcache_max_consecutive=max_consecutive,
+            )
+        )
 
     def postprocess(self, p, processed, *args):
         if first_block_cache.enabled:

@@ -19,6 +19,7 @@ Tier 2 (boot)    -- actually starts the server on a spare port with throwaway
 Every check the harness performs corresponds to something that has actually
 broken this project before; see tests/README.md.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -47,8 +48,15 @@ OUR_CODE = [
     "extensions/sd-webui-replacer",
     "extensions-builtin/sd_forge_controlnet",
 ]
-VENDORED = ("forge_legacy_preprocessors", "packages_3rdparty", "annotator",
-            "node_modules", "__pycache__", "venv", "python")
+VENDORED = (
+    "forge_legacy_preprocessors",
+    "packages_3rdparty",
+    "annotator",
+    "node_modules",
+    "__pycache__",
+    "venv",
+    "python",
+)
 
 # Dependency conflicts we have consciously accepted. Anything NOT in this list
 # is treated as a regression, which is how the protobuf/open-clip breakage
@@ -56,12 +64,14 @@ VENDORED = ("forge_legacy_preprocessors", "packages_3rdparty", "annotator",
 # open-clip-torch<4 protobuf conflict (issue #8) was resolved by pinning
 # onnxruntime==1.19.2 (leaves protobuf unpinned), so `pip check` is clean and
 # any new onnxruntime/protobuf clash should fail here rather than be tolerated.
-ACCEPTED_CONFLICTS = [
-]
+ACCEPTED_CONFLICTS = []
 
 # Files that must never be committed -- personal settings and generated output.
 MUST_NOT_BE_TRACKED = [
-    "config.json", "ui-config.json", "extra-args.txt", "current_mode.txt",
+    "config.json",
+    "ui-config.json",
+    "extra-args.txt",
+    "current_mode.txt",
     "styles.csv",
 ]
 MUST_NOT_BE_TRACKED_DIRS = ["outputs/", "output/", "log/", "venv/", "python/"]
@@ -72,20 +82,34 @@ _results: list[tuple[str, str, str]] = []
 
 def record(name: str, status: str, detail: str = "") -> None:
     _results.append((name, status, detail))
-    colour = {"PASS": "\033[32m", "FAIL": "\033[31m", "SKIP": "\033[33m"}.get(status, "")
+    colour = {"PASS": "\033[32m", "FAIL": "\033[31m", "SKIP": "\033[33m"}.get(
+        status, ""
+    )
     reset = "\033[0m" if colour else ""
-    print(f"  [{colour}{status}{reset}] {name}" + (f"\n         {detail}" if detail else ""))
+    print(
+        f"  [{colour}{status}{reset}] {name}"
+        + (f"\n         {detail}" if detail else "")
+    )
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", **kw)
+    return subprocess.run(
+        cmd,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **kw,
+    )
 
 
 def venv_python() -> str:
     """The interpreter Forge itself runs under, not necessarily ours."""
-    for rel in (os.path.join("venv", "Scripts", "python.exe"),
-                os.path.join("venv", "bin", "python")):
+    for rel in (
+        os.path.join("venv", "Scripts", "python.exe"),
+        os.path.join("venv", "bin", "python"),
+    ):
         p = os.path.join(ROOT, rel)
         if os.path.exists(p):
             return p
@@ -96,6 +120,7 @@ def venv_python() -> str:
 # Tier 1 -- static
 # --------------------------------------------------------------------------
 
+
 def check_syntax() -> None:
     """Every file we maintain must at least compile."""
     bad, checked = [], 0
@@ -103,6 +128,7 @@ def check_syntax() -> None:
     targets += [os.path.join(ROOT, f) for f in os.listdir(ROOT) if f.endswith(".py")]
 
     import warnings
+
     # Old files carry invalid escape sequences in docstrings. Those are
     # warnings, not syntax errors, and they'd drown the report.
     warnings.filterwarnings("ignore", category=SyntaxWarning)
@@ -115,7 +141,9 @@ def check_syntax() -> None:
         elif os.path.isdir(target):
             for dirpath, dirnames, filenames in os.walk(target):
                 dirnames[:] = [d for d in dirnames if d not in VENDORED]
-                files += [os.path.join(dirpath, f) for f in filenames if f.endswith(".py")]
+                files += [
+                    os.path.join(dirpath, f) for f in filenames if f.endswith(".py")
+                ]
         for f in files:
             checked += 1
             try:
@@ -129,8 +157,11 @@ def check_syntax() -> None:
                 bad.append(f"{os.path.relpath(f, ROOT)}: {type(e).__name__}: {e}")
 
     if bad:
-        record("syntax: all maintained Python compiles", FAIL,
-               f"{len(bad)} file(s) failed:\n         " + "\n         ".join(bad[:5]))
+        record(
+            "syntax: all maintained Python compiles",
+            FAIL,
+            f"{len(bad)} file(s) failed:\n         " + "\n         ".join(bad[:5]),
+        )
     else:
         record("syntax: all maintained Python compiles", PASS, f"{checked} files")
 
@@ -153,16 +184,25 @@ def check_dependency_conflicts() -> None:
         line = line.strip()
         if not line or "which is not installed" in line and not line:
             continue
-        if any(a.lower() in line.lower() and b.lower() in line.lower()
-               for a, b in ACCEPTED_CONFLICTS):
+        if any(
+            a.lower() in line.lower() and b.lower() in line.lower()
+            for a, b in ACCEPTED_CONFLICTS
+        ):
             continue
         unexpected.append(line)
 
     if unexpected:
-        record("deps: no conflicts", FAIL,
-               "unexpected conflict(s):\n         " + "\n         ".join(unexpected[:6]))
+        record(
+            "deps: no conflicts",
+            FAIL,
+            "unexpected conflict(s):\n         " + "\n         ".join(unexpected[:6]),
+        )
     else:
-        record("deps: no conflicts", PASS, f"{len(out.splitlines())} accepted conflict(s) ignored")
+        record(
+            "deps: no conflicts",
+            PASS,
+            f"{len(out.splitlines())} accepted conflict(s) ignored",
+        )
 
 
 def check_pins_hold() -> None:
@@ -176,8 +216,11 @@ def check_pins_hold() -> None:
     if proc.returncode == 0:
         record("deps: installed versions match the pins", PASS)
     else:
-        record("deps: installed versions match the pins", FAIL,
-               out[:400] or "check_pins.py reported drift")
+        record(
+            "deps: installed versions match the pins",
+            FAIL,
+            out[:400] or "check_pins.py reported drift",
+        )
 
 
 def _load_downloader():
@@ -202,8 +245,9 @@ def _load_downloader():
         g.update = lambda **k: k
         sys.modules["gradio"] = g
 
-    path = os.path.join(ROOT, "extensions-builtin", "model-downloader",
-                        "scripts", "model_downloader.py")
+    path = os.path.join(
+        ROOT, "extensions-builtin", "model-downloader", "scripts", "model_downloader.py"
+    )
     spec = importlib.util.spec_from_file_location("_md_under_test", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -243,7 +287,11 @@ def check_downloader_classification() -> None:
     try:
         md = _load_downloader()
     except Exception as e:
-        record("downloader: filename classification", FAIL, f"import failed: {type(e).__name__}: {e}")
+        record(
+            "downloader: filename classification",
+            FAIL,
+            f"import failed: {type(e).__name__}: {e}",
+        )
         return
     wrong = []
     for name, want in CLASSIFY_CASES:
@@ -251,14 +299,19 @@ def check_downloader_classification() -> None:
         if got != want:
             wrong.append(f"{name}: expected {want!r}, got {got!r}")
     if wrong:
-        record("downloader: filename classification", FAIL, "\n         ".join(wrong[:8]))
+        record(
+            "downloader: filename classification", FAIL, "\n         ".join(wrong[:8])
+        )
     else:
-        record("downloader: filename classification", PASS, f"{len(CLASSIFY_CASES)} cases")
+        record(
+            "downloader: filename classification", PASS, f"{len(CLASSIFY_CASES)} cases"
+        )
 
 
 def check_error_tips() -> None:
     """Recognizable runtime errors must map to a plain-language tip (issue #12)."""
     import importlib.util
+
     path = os.path.join(ROOT, "modules", "error_tips.py")
     try:
         spec = importlib.util.spec_from_file_location("error_tips", path)
@@ -270,14 +323,19 @@ def check_error_tips() -> None:
 
     cases = [
         # the exact error from an SD 1.5 ControlNet on an SDXL checkpoint
-        ("RuntimeError: mat1 and mat2 shapes cannot be multiplied (154x2048 and 768x320)",
-         ("ControlNet", "SDXL", "SD 1.5")),
-        ("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.50 GiB",
-         ("GPU Weights",)),
-        ("RuntimeError: Expected all tensors to be on the same device, but found at least two devices",
-         ("refresh",)),
-        ("AttributeError: 'NoneType' object has no attribute 'mode'",
-         ("image",)),
+        (
+            "RuntimeError: mat1 and mat2 shapes cannot be multiplied (154x2048 and 768x320)",
+            ("ControlNet", "SDXL", "SD 1.5"),
+        ),
+        (
+            "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.50 GiB",
+            ("GPU Weights",),
+        ),
+        (
+            "RuntimeError: Expected all tensors to be on the same device, but found at least two devices",
+            ("refresh",),
+        ),
+        ("AttributeError: 'NoneType' object has no attribute 'mode'", ("image",)),
     ]
     problems = []
     for msg, must_contain in cases:
@@ -290,23 +348,38 @@ def check_error_tips() -> None:
             problems.append(f"tip for {msg[:40]!r} lacks {missing}")
     # an unrecognized error must NOT get a (necessarily wrong) tip
     if et.tip_for("ValueError: something entirely novel happened") is not None:
-        problems.append("unknown error produced a tip -- tips must only fire on known patterns")
+        problems.append(
+            "unknown error produced a tip -- tips must only fire on known patterns"
+        )
 
     # field attribution (issue #6): attributable errors carry the selector of
     # the responsible control for errorHighlight.js
     field_cases = [
-        ("mat1 and mat2 shapes cannot be multiplied (154x2048 and 768x320)", "#{tab}_controlnet"),
+        (
+            "mat1 and mat2 shapes cannot be multiplied (154x2048 and 768x320)",
+            "#{tab}_controlnet",
+        ),
         ("AttributeError: 'NoneType' object has no attribute 'mode'", "#{tab}_image"),
         ("ValueError: something entirely novel happened", None),
     ]
     for msg, want_field in field_cases:
         _, got_field = et.tip_and_field_for(msg)
         if got_field != want_field:
-            problems.append(f"field for {msg[:40]!r}: expected {want_field!r}, got {got_field!r}")
+            problems.append(
+                f"field for {msg[:40]!r}: expected {want_field!r}, got {got_field!r}"
+            )
     if problems:
-        record("error-tips: known errors produce tips", FAIL, "\n         ".join(problems[:6]))
+        record(
+            "error-tips: known errors produce tips",
+            FAIL,
+            "\n         ".join(problems[:6]),
+        )
     else:
-        record("error-tips: known errors produce tips", PASS, f"{len(cases)} patterns + unknown-negative")
+        record(
+            "error-tips: known errors produce tips",
+            PASS,
+            f"{len(cases)} patterns + unknown-negative",
+        )
 
 
 def check_generation_hints() -> None:
@@ -317,7 +390,9 @@ def check_generation_hints() -> None:
     import importlib.util
 
     def load(name):
-        spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "modules", f"{name}.py"))
+        spec = importlib.util.spec_from_file_location(
+            name, os.path.join(ROOT, "modules", f"{name}.py")
+        )
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
@@ -332,6 +407,7 @@ def check_generation_hints() -> None:
         def __init__(self, prompt="", cfg_scale=1.0, steps=8):
             self.prompt, self.cfg_scale, self.steps = prompt, cfg_scale, steps
             self.comments = {}
+
         def comment(self, text):
             self.comments[text] = 1
 
@@ -361,9 +437,11 @@ def check_generation_hints() -> None:
     @gh.rule
     def _exploding_rule(p):  # noqa: ANN001
         raise RuntimeError("boom")
+
     @gh.rule
     def _working_rule(p):  # noqa: ANN001
         return "survivor hint"
+
     p = FakeP()
     try:
         gh.run_rules(p)
@@ -387,10 +465,17 @@ def check_generation_hints() -> None:
         problems.append(f"error_tips.register_tip failed: {type(e).__name__}: {e}")
 
     if problems:
-        record("hints: rules, one-offs and register_tip", FAIL, "\n         ".join(problems[:6]))
+        record(
+            "hints: rules, one-offs and register_tip",
+            FAIL,
+            "\n         ".join(problems[:6]),
+        )
     else:
-        record("hints: rules, one-offs and register_tip", PASS,
-               "add + flash rule (fire/quiet/no-tag) + broken-rule isolation + register_tip x2")
+        record(
+            "hints: rules, one-offs and register_tip",
+            PASS,
+            "add + flash rule (fire/quiet/no-tag) + broken-rule isolation + register_tip x2",
+        )
 
 
 def _load_session_pruning(ui_config_path):
@@ -400,11 +485,14 @@ def _load_session_pruning(ui_config_path):
     outside a running server, so the pure functions are exec'd straight out of
     the source instead of importing the module.
     """
-    path = os.path.join(ROOT, "extensions", "forge-ai-assistant", "scripts",
-                        "forge_ai_assistant.py")
+    path = os.path.join(
+        ROOT, "extensions", "forge-ai-assistant", "scripts", "forge_ai_assistant.py"
+    )
     with open(path, "r", encoding="utf-8") as f:
         src = f.read()
-    block = src[src.index("def _norm_label(label):"):src.index("def _session_save(state):")]
+    block = src[
+        src.index("def _norm_label(label):") : src.index("def _session_save(state):")
+    ]
     ns = {"json": json, "os": os, "re": re, "UI_CONFIG_FILE": ui_config_path}
     exec(block, ns)
     return ns
@@ -434,44 +522,54 @@ SESSION_UI_CONFIG = {
 
 SESSION_SNAPSHOT = {
     "Txt2img": {
-        "Sampling steps": "20",                          # the DOM says "20", ui-config says 20
-        "Width": "1024",                                 # ditto, with a step recorded
-        "ControlNet Unit 0 > Control Weight": "1",       # "1" vs 1.0 -- string compare kept 160 of these
+        "Sampling steps": "20",  # the DOM says "20", ui-config says 20
+        "Width": "1024",  # ditto, with a step recorded
+        "ControlNet Unit 0 > Control Weight": "1",  # "1" vs 1.0 -- string compare kept 160 of these
         "Auto SAM Config > crop_overlap_ratio": "0.34",  # slider quantizes to its step
-        "Styles": "",                                    # empty multiselect, recorded as []
-        "Hires. fix": "false",                           # accordion toggle matching a same-named dropdown
-        "Balanced": "Balanced",                          # radio on its first option -- KEPT: the
-                                                         # first option is not always the default
-                                                         # (img2img's Inpaint area defaults to
-                                                         # "Only masked", first option "Whole
-                                                         # picture"), so dropping these lost a real
-                                                         # setting on restore
-        "(start)": "4",                                  # unlabelled double-ended slider: names nothing
-        "(end) #2": "100",                               # ditto, with the dedupe suffix
-        "ControlNet Unit 1 > (start)": "7",              # SAME decoration, but the prefix names it
-        "Prompt": "a cat",                               # CHANGED
-        "Height": "1000",                                # no record, not a default we can name
-        "CFG Scale": "1",                                # KEPT: equals the ui-config record, but
-                                                         # that record is set_mode's (flux) while a
-                                                         # fresh flux page builds CFG=4 -- the user's
-                                                         # real value was pruned and never came back
-        "Hires. fix > Denoising strength": "0.3",        # same trap via the section prefix
-        "fill": "original",                              # radio moved OFF its first option
+        "Styles": "",  # empty multiselect, recorded as []
+        "Hires. fix": "false",  # accordion toggle matching a same-named dropdown
+        "Balanced": "Balanced",  # radio on its first option -- KEPT: the
+        # first option is not always the default
+        # (img2img's Inpaint area defaults to
+        # "Only masked", first option "Whole
+        # picture"), so dropping these lost a real
+        # setting on restore
+        "(start)": "4",  # unlabelled double-ended slider: names nothing
+        "(end) #2": "100",  # ditto, with the dedupe suffix
+        "ControlNet Unit 1 > (start)": "7",  # SAME decoration, but the prefix names it
+        "Prompt": "a cat",  # CHANGED
+        "Height": "1000",  # no record, not a default we can name
+        "CFG Scale": "1",  # KEPT: equals the ui-config record, but
+        # that record is set_mode's (flux) while a
+        # fresh flux page builds CFG=4 -- the user's
+        # real value was pruned and never came back
+        "Hires. fix > Denoising strength": "0.3",  # same trap via the section prefix
+        "fill": "original",  # radio moved OFF its first option
         "__subtab": "Generation",
     },
-    "Extras": {                                          # opened, never configured
-        "Upscaler 2": "",                                # unpopulated dropdown, not a choice
-        "(end)": "100",                                  # names no control
+    "Extras": {  # opened, never configured
+        "Upscaler 2": "",  # unpopulated dropdown, not a choice
+        "(end)": "100",  # names no control
         "__subtab": "Single Image",
     },
 }
 
-SESSION_EXPECTED = {"Txt2img": {"Prompt", "Height", "CFG Scale", "Sampling steps", "Width",
-                                "fill", "__subtab", "Balanced",
-                                "Hires. fix > Denoising strength",
-                                "ControlNet Unit 1 > (start)"}}  # Sampling steps/Width: the
-                                # mode-owned rule keeps them even when they match the
-                                # recorded value -- it is set_mode's, not the page's default
+SESSION_EXPECTED = {
+    "Txt2img": {
+        "Prompt",
+        "Height",
+        "CFG Scale",
+        "Sampling steps",
+        "Width",
+        "fill",
+        "__subtab",
+        "Balanced",
+        "Hires. fix > Denoising strength",
+        "ControlNet Unit 1 > (start)",
+    }
+}  # Sampling steps/Width: the
+# mode-owned rule keeps them even when they match the
+# recorded value -- it is set_mode's, not the page's default
 
 
 def check_session_pruning() -> None:
@@ -484,20 +582,27 @@ def check_session_pruning() -> None:
         try:
             ns = _load_session_pruning(cfg_path)
         except Exception as e:
-            record("session: pruning keeps only what changed", FAIL,
-                   f"could not load pruning helpers: {type(e).__name__}: {e}")
+            record(
+                "session: pruning keeps only what changed",
+                FAIL,
+                f"could not load pruning helpers: {type(e).__name__}: {e}",
+            )
             return
 
         got = ns["_prune_default_values"](SESSION_SNAPSHOT)
         problems = []
         if set(got) != set(SESSION_EXPECTED):
-            problems.append(f"tabs: expected {sorted(SESSION_EXPECTED)}, got {sorted(got)}")
+            problems.append(
+                f"tabs: expected {sorted(SESSION_EXPECTED)}, got {sorted(got)}"
+            )
         for tab, want in SESSION_EXPECTED.items():
             have = set(got.get(tab, {}))
             for lost in sorted(want - have):
                 problems.append(f"{tab}: DROPPED a changed value {lost!r}")
             for extra in sorted(have - want):
-                problems.append(f"{tab}: kept a default {extra!r} = {got[tab][extra]!r}")
+                problems.append(
+                    f"{tab}: kept a default {extra!r} = {got[tab][extra]!r}"
+                )
         # values must never be rewritten, only removed
         for tab, kept in got.items():
             for label, val in kept.items():
@@ -505,13 +610,19 @@ def check_session_pruning() -> None:
                     problems.append(f"{tab}/{label}: value ALTERED to {val!r}")
 
         if problems:
-            record("session: pruning keeps only what changed", FAIL,
-                   "\n         ".join(problems[:8]))
+            record(
+                "session: pruning keeps only what changed",
+                FAIL,
+                "\n         ".join(problems[:8]),
+            )
         else:
             total = sum(len(v) for v in SESSION_SNAPSHOT.values())
-            record("session: pruning keeps only what changed", PASS,
-                   f"{total} -> {sum(len(v) for v in got.values())} entries, "
-                   f"unconfigured tab dropped")
+            record(
+                "session: pruning keeps only what changed",
+                PASS,
+                f"{total} -> {sum(len(v) for v in got.values())} entries, "
+                f"unconfigured tab dropped",
+            )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -527,8 +638,10 @@ def check_downloader_file_safety() -> None:
     tmp = tempfile.mkdtemp(prefix="forge-dl-test-")
     problems = []
     try:
-        cats = {c: os.path.join(tmp, re.sub(r"\W", "_", c))
-                for c in ("Checkpoint (SD)", "Checkpoint (XL)", "LoRA")}
+        cats = {
+            c: os.path.join(tmp, re.sub(r"\W", "_", c))
+            for c in ("Checkpoint (SD)", "Checkpoint (XL)", "LoRA")
+        }
         for d in cats.values():
             os.makedirs(d, exist_ok=True)
         md._category_dirs = lambda: cats
@@ -540,9 +653,11 @@ def check_downloader_file_safety() -> None:
         open(sd, "wb").write(b"y" * 99)
 
         # 1. path traversal must be rejected outright
-        for evil in ("Checkpoint (SD)::../../evil.safetensors",
-                     "Checkpoint (SD)::..\\..\\evil.safetensors",
-                     "Nope::m.safetensors"):
+        for evil in (
+            "Checkpoint (SD)::../../evil.safetensors",
+            "Checkpoint (SD)::..\\..\\evil.safetensors",
+            "Nope::m.safetensors",
+        ):
             try:
                 md._resolve_selection(evil)
                 problems.append(f"accepted an escaping selection: {evil}")
@@ -574,8 +689,11 @@ def check_downloader_file_safety() -> None:
     if problems:
         record("downloader: file operation safety", FAIL, "\n         ".join(problems))
     else:
-        record("downloader: file operation safety", PASS,
-               "traversal rejected, no clobbering, move + delete correct")
+        record(
+            "downloader: file operation safety",
+            PASS,
+            "traversal rejected, no clobbering, move + delete correct",
+        )
 
 
 def check_unit_tests() -> None:
@@ -595,7 +713,9 @@ def check_unit_tests() -> None:
     # top-level `tests` (ultralytics does) shadows the repo's and the whole
     # discovery errors out. The test files put ROOT on sys.path themselves.
     unit_dir = os.path.join(ROOT, "tests", "unit")
-    r = run([sys.executable, "-m", "unittest", "discover", "-s", unit_dir, "-t", unit_dir])
+    r = run(
+        [sys.executable, "-m", "unittest", "discover", "-s", unit_dir, "-t", unit_dir]
+    )
     tail = (r.stderr or r.stdout).strip().splitlines()
     summary = next((ln for ln in reversed(tail) if ln.startswith("Ran ")), "")
     if r.returncode == 0:
@@ -620,7 +740,9 @@ def check_json_and_bom() -> None:
         pass
     for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, ".github")):
         dirnames[:] = [d for d in dirnames if d not in VENDORED]
-        candidates += [os.path.join(dirpath, f) for f in filenames if f.endswith(".json")]
+        candidates += [
+            os.path.join(dirpath, f) for f in filenames if f.endswith(".json")
+        ]
 
     for p in candidates:
         checked += 1
@@ -646,7 +768,9 @@ def check_line_endings() -> None:
     """.bat must be CRLF (cmd misparses LF), .sh must be LF (bash rejects CRLF)."""
     problems = []
     for dirpath, dirnames, filenames in os.walk(ROOT):
-        dirnames[:] = [d for d in dirnames if d not in VENDORED and not d.startswith(".git")]
+        dirnames[:] = [
+            d for d in dirnames if d not in VENDORED and not d.startswith(".git")
+        ]
         for f in filenames:
             p = os.path.join(dirpath, f)
             rel = os.path.relpath(p, ROOT).replace("\\", "/")
@@ -655,7 +779,9 @@ def check_line_endings() -> None:
                     problems.append(f"{rel}: expected CRLF, found LF")
             elif f.endswith(".sh"):
                 if b"\r\n" in open(p, "rb").read(8192):
-                    problems.append(f"{rel}: expected LF, found CRLF (bash will reject it)")
+                    problems.append(
+                        f"{rel}: expected LF, found CRLF (bash will reject it)"
+                    )
     if problems:
         record("line endings: .bat=CRLF .sh=LF", FAIL, "\n         ".join(problems[:8]))
     else:
@@ -670,17 +796,28 @@ def check_no_personal_files_tracked() -> None:
         return
     tracked = set(proc.stdout.splitlines())
     leaked = [f for f in MUST_NOT_BE_TRACKED if f in tracked]
-    leaked += [f for f in tracked if any(f.startswith(d) for d in MUST_NOT_BE_TRACKED_DIRS)]
+    leaked += [
+        f for f in tracked if any(f.startswith(d) for d in MUST_NOT_BE_TRACKED_DIRS)
+    ]
     if leaked:
-        record("privacy: no personal files tracked", FAIL,
-               "tracked but must not be:\n         " + "\n         ".join(sorted(set(leaked))[:10]))
+        record(
+            "privacy: no personal files tracked",
+            FAIL,
+            "tracked but must not be:\n         "
+            + "\n         ".join(sorted(set(leaked))[:10]),
+        )
     else:
-        record("privacy: no personal files tracked", PASS, f"{len(tracked)} tracked files scanned")
+        record(
+            "privacy: no personal files tracked",
+            PASS,
+            f"{len(tracked)} tracked files scanned",
+        )
 
 
 # --------------------------------------------------------------------------
 # Tier 2 -- boot
 # --------------------------------------------------------------------------
+
 
 def free_port(preferred: int = 7899) -> int:
     for port in range(preferred, preferred + 40):
@@ -707,23 +844,45 @@ def check_server_boot(timeout: int = 300) -> None:
     # is never touched. Values in the fixture are non-default on purpose, so the
     # round-trip check below proves the server actually read them.
     fixture = os.path.join(ROOT, "tests", "fixtures", "test-config.json")
-    expected = {k: v for k, v in json.load(open(fixture, encoding="utf-8")).items()
-                if not k.startswith("_")}
+    expected = {
+        k: v
+        for k, v in json.load(open(fixture, encoding="utf-8")).items()
+        if not k.startswith("_")
+    }
     with open(settings, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(expected, fh, indent=4)
 
     env = dict(os.environ)
-    env["FORGE_NO_LLM"] = "1"          # don't pull an 18 GB model in a test
-    env["SD_WEBUI_RESTARTING"] = "1"   # suppress browser autolaunch
+    env["FORGE_NO_LLM"] = "1"  # don't pull an 18 GB model in a test
+    env["SD_WEBUI_RESTARTING"] = "1"  # suppress browser autolaunch
     env["PYTHONUNBUFFERED"] = "1"
 
-    cmd = [py, "launch.py", "--port", str(port), "--api", "--skip-install",
-           "--skip-python-version-check", "--no-half-vae", "--disable-xformers",
-           "--ui-settings-file", settings, "--ui-config-file", uiconfig]
+    cmd = [
+        py,
+        "launch.py",
+        "--port",
+        str(port),
+        "--api",
+        "--skip-install",
+        "--skip-python-version-check",
+        "--no-half-vae",
+        "--disable-xformers",
+        "--ui-settings-file",
+        settings,
+        "--ui-config-file",
+        uiconfig,
+    ]
 
-    proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True,
-                            encoding="utf-8", errors="replace")
+    proc = subprocess.Popen(
+        cmd,
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
 
     # Drain stdout continuously on a thread. Forge emits a lot during UI build,
     # and if nobody reads the pipe it fills (~64 KB) and the server BLOCKS
@@ -732,12 +891,13 @@ def check_server_boot(timeout: int = 300) -> None:
 
     def _pump() -> None:
         try:
-            for line in proc.stdout:            # type: ignore[union-attr]
+            for line in proc.stdout:  # type: ignore[union-attr]
                 log_lines.append(line.rstrip("\n"))
         except Exception:
             pass
 
     import threading
+
     pump = threading.Thread(target=_pump, daemon=True)
     pump.start()
 
@@ -751,7 +911,9 @@ def check_server_boot(timeout: int = 300) -> None:
             if proc.poll() is not None:
                 break
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/internal/ping", timeout=2):
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/internal/ping", timeout=2
+                ):
                     booted = True
                     break
             except Exception:
@@ -760,12 +922,16 @@ def check_server_boot(timeout: int = 300) -> None:
         # Interrogate the running server BEFORE shutting it down.
         if booted:
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/sdapi/v1/options", timeout=30) as r:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/sdapi/v1/options", timeout=30
+                ) as r:
                     live_options = json.load(r)
             except Exception:
                 live_options = None
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/sdapi/v1/sd-models", timeout=30) as r:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/sdapi/v1/sd-models", timeout=30
+                ) as r:
                     models_ok = isinstance(json.load(r), list)
             except Exception:
                 models_ok = False
@@ -776,14 +942,16 @@ def check_server_boot(timeout: int = 300) -> None:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=30)
-        pump.join(timeout=10)   # let the reader flush the tail of the log
+        pump.join(timeout=10)  # let the reader flush the tail of the log
     finally:
         if proc.poll() is None:
             proc.kill()
         # Keep a copy of the settings file as the server left it, so the
         # preservation check below can inspect it after the temp dir is gone.
         try:
-            fd, settings_snapshot = tempfile.mkstemp(prefix="forge-test-cfg-", suffix=".json")
+            fd, settings_snapshot = tempfile.mkstemp(
+                prefix="forge-test-cfg-", suffix=".json"
+            )
             os.close(fd)
             shutil.copy2(settings, settings_snapshot)
         except Exception:
@@ -792,8 +960,11 @@ def check_server_boot(timeout: int = 300) -> None:
 
     if not booted:
         tail = "\n         ".join(log_lines[-12:]) or "(no output)"
-        record("boot: server starts and answers /internal/ping", FAIL,
-               f"never reached ping within {timeout}s. Last output:\n         {tail}")
+        record(
+            "boot: server starts and answers /internal/ping",
+            FAIL,
+            f"never reached ping within {timeout}s. Last output:\n         {tail}",
+        )
         return
     record("boot: server starts and answers /internal/ping", PASS, f"port {port}")
 
@@ -802,13 +973,25 @@ def check_server_boot(timeout: int = 300) -> None:
     if tracebacks:
         excerpts = []
         for i in tracebacks[:3]:
-            excerpts.append("\n         ".join(log_lines[i:i + 6]))
-        record("boot: startup log has no tracebacks", FAIL,
-               f"{len(tracebacks)} traceback(s):\n         " + "\n         ---\n         ".join(excerpts))
+            excerpts.append("\n         ".join(log_lines[i : i + 6]))
+        record(
+            "boot: startup log has no tracebacks",
+            FAIL,
+            f"{len(tracebacks)} traceback(s):\n         "
+            + "\n         ---\n         ".join(excerpts),
+        )
     else:
-        record("boot: startup log has no tracebacks", PASS, f"{len(log_lines)} log lines scanned")
+        record(
+            "boot: startup log has no tracebacks",
+            PASS,
+            f"{len(log_lines)} log lines scanned",
+        )
 
-    errors = [l for l in log_lines if re.search(r"Error loading script|Error executing callback", l)]
+    errors = [
+        l
+        for l in log_lines
+        if re.search(r"Error loading script|Error executing callback", l)
+    ]
     if errors:
         record("boot: all scripts load", FAIL, "\n         ".join(errors[:6]))
     else:
@@ -823,11 +1006,18 @@ def check_server_boot(timeout: int = 300) -> None:
     # does not surface extension-registered settings through that endpoint at
     # all -- verified against a real config too, so it is pre-existing
     # behaviour, not a regression. They're covered by the file check below.
-    core = {k: v for k, v in expected.items()
-            if not k.startswith(("forge_ai_", "replacer_"))}
+    core = {
+        k: v
+        for k, v in expected.items()
+        if not k.startswith(("forge_ai_", "replacer_"))
+    }
 
     if live_options is None:
-        record("config: core options round-trip via API", FAIL, "could not read /sdapi/v1/options")
+        record(
+            "config: core options round-trip via API",
+            FAIL,
+            "could not read /sdapi/v1/options",
+        )
     else:
         missing, wrong = [], []
         for key, want in core.items():
@@ -841,42 +1031,73 @@ def check_server_boot(timeout: int = 300) -> None:
 
         detail = []
         if missing:
-            detail.append("unknown to the server (renamed/removed?): " + ", ".join(missing))
+            detail.append(
+                "unknown to the server (renamed/removed?): " + ", ".join(missing)
+            )
         detail += wrong
         if detail:
-            record("config: core options round-trip via API", FAIL, "\n         ".join(detail[:10]))
+            record(
+                "config: core options round-trip via API",
+                FAIL,
+                "\n         ".join(detail[:10]),
+            )
         else:
-            record("config: core options round-trip via API", PASS,
-                   f"{len(core)} option(s) set and read back unchanged")
+            record(
+                "config: core options round-trip via API",
+                PASS,
+                f"{len(core)} option(s) set and read back unchanged",
+            )
 
     # Every option we wrote must still be in the file, with its value intact,
     # after a full start/stop cycle. This is the guard against settings being
     # silently pruned or reset -- the failure mode a stray BOM once caused.
     try:
-        after = json.load(open(settings_snapshot, encoding="utf-8")) if settings_snapshot else None
+        after = (
+            json.load(open(settings_snapshot, encoding="utf-8"))
+            if settings_snapshot
+            else None
+        )
     except Exception as e:
         after, _err = None, e
     if after is None:
-        record("config: settings survive a server lifecycle", SKIP, "config file unreadable after run")
+        record(
+            "config: settings survive a server lifecycle",
+            SKIP,
+            "config file unreadable after run",
+        )
     else:
         lost = [k for k in expected if k not in after]
-        changed = [f"{k}: was {expected[k]!r}, now {after[k]!r}"
-                   for k in expected
-                   if k in after and after[k] != expected[k]
-                   and not isinstance(expected[k], float)]
+        changed = [
+            f"{k}: was {expected[k]!r}, now {after[k]!r}"
+            for k in expected
+            if k in after
+            and after[k] != expected[k]
+            and not isinstance(expected[k], float)
+        ]
         if lost or changed:
             d = []
             if lost:
-                d.append(f"{len(lost)} option(s) dropped from config: " + ", ".join(lost[:8]))
+                d.append(
+                    f"{len(lost)} option(s) dropped from config: " + ", ".join(lost[:8])
+                )
             d += changed[:6]
-            record("config: settings survive a server lifecycle", FAIL, "\n         ".join(d))
+            record(
+                "config: settings survive a server lifecycle",
+                FAIL,
+                "\n         ".join(d),
+            )
         else:
-            record("config: settings survive a server lifecycle", PASS,
-                   f"all {len(expected)} option(s) intact, incl. {len(expected) - len(core)} extension option(s)")
+            record(
+                "config: settings survive a server lifecycle",
+                PASS,
+                f"all {len(expected)} option(s) intact, incl. {len(expected) - len(core)} extension option(s)",
+            )
 
-    record("api: /sdapi/v1/sd-models responds",
-           PASS if models_ok else FAIL,
-           "" if models_ok else "endpoint did not return a list")
+    record(
+        "api: /sdapi/v1/sd-models responds",
+        PASS if models_ok else FAIL,
+        "" if models_ok else "endpoint did not return a list",
+    )
 
     if settings_snapshot and os.path.exists(settings_snapshot):
         os.unlink(settings_snapshot)
@@ -889,6 +1110,7 @@ def check_server_boot(timeout: int = 300) -> None:
 # returned 200. A server that boots fine can still emit black frames, ignore
 # the requested resolution, or silently stop honouring the seed.
 # --------------------------------------------------------------------------
+
 
 class ServerSession:
     """A running Forge instance, for tests that need to make several calls.
@@ -918,8 +1140,11 @@ class ServerSession:
     def __enter__(self) -> "ServerSession":
         settings = os.path.join(self.tmp, "config.json")
         fixture = os.path.join(ROOT, "tests", "fixtures", "test-config.json")
-        data = {k: v for k, v in json.load(open(fixture, encoding="utf-8")).items()
-                if not k.startswith("_")}
+        data = {
+            k: v
+            for k, v in json.load(open(fixture, encoding="utf-8")).items()
+            if not k.startswith("_")
+        }
         # Live previews and progress polling only add noise to an API-driven run.
         data["live_previews_enable"] = False
 
@@ -933,63 +1158,106 @@ class ServerSession:
             # here, and pick a NON-fill checkpoint: fill models take 384-channel
             # masked-image input and cannot run plain txt2img at all.
             import importlib.util
+
             spec = importlib.util.spec_from_file_location(
-                "forge_set_mode", os.path.join(ROOT, "set_mode.py"))
+                "forge_set_mode", os.path.join(ROOT, "set_mode.py")
+            )
             sm = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(sm)
             data["forge_preset"] = "flux"
             data["forge_additional_modules"] = sm.MODELS["flux"]["mods"]
             ckpt_dir = os.path.join(models, "checkpoints", "flux")
-            candidates = [f for f in os.listdir(ckpt_dir)
-                          if f.endswith((".safetensors", ".gguf")) and "fill" not in f.lower()] \
-                if os.path.isdir(ckpt_dir) else []
+            candidates = (
+                [
+                    f
+                    for f in os.listdir(ckpt_dir)
+                    if f.endswith((".safetensors", ".gguf")) and "fill" not in f.lower()
+                ]
+                if os.path.isdir(ckpt_dir)
+                else []
+            )
             if candidates:
                 # smallest first: a q4/q6 GGUF generates in seconds; a full-precision
                 # flux swaps for minutes on consumer VRAM and tests the same paths.
-                candidates.sort(key=lambda f: os.path.getsize(os.path.join(ckpt_dir, f)))
+                candidates.sort(
+                    key=lambda f: os.path.getsize(os.path.join(ckpt_dir, f))
+                )
                 data["sd_model_checkpoint"] = candidates[0]
 
         json.dump(data, open(settings, "w", encoding="utf-8"), indent=4)
 
         env = dict(os.environ)
-        env.update(FORGE_NO_LLM="1", SD_WEBUI_RESTARTING="1", PYTHONUNBUFFERED="1",
-                   # Only config.json was being isolated. The UI tier opens
-                   # img2img, clicks around inside it and generates at 128x128,
-                   # and the assistant faithfully captured all of that into the
-                   # REAL last_session.json -- so a later restore dragged the
-                   # user into an img2img tab they had never configured, and
-                   # paid the cost of building it. Give the harness its own.
-                   FORGE_AI_SESSION_FILE=os.path.join(self.tmp, "last_session.json"),
-                   FORGE_AI_PROFILES_FILE=os.path.join(self.tmp, "ui_profiles.json"))
+        env.update(
+            FORGE_NO_LLM="1",
+            SD_WEBUI_RESTARTING="1",
+            PYTHONUNBUFFERED="1",
+            # Only config.json was being isolated. The UI tier opens
+            # img2img, clicks around inside it and generates at 128x128,
+            # and the assistant faithfully captured all of that into the
+            # REAL last_session.json -- so a later restore dragged the
+            # user into an img2img tab they had never configured, and
+            # paid the cost of building it. Give the harness its own.
+            FORGE_AI_SESSION_FILE=os.path.join(self.tmp, "last_session.json"),
+            FORGE_AI_PROFILES_FILE=os.path.join(self.tmp, "ui_profiles.json"),
+        )
 
-        cmd = [venv_python(), "launch.py", "--port", str(self.port), "--api",
-               "--skip-install", "--skip-python-version-check", "--no-half-vae",
-               "--disable-xformers", "--cuda-malloc",
-               "--ui-settings-file", settings,
-               "--ui-config-file", os.path.join(self.tmp, "ui-config.json"),
-               "--ckpt-dir", os.path.join(models, "checkpoints", self.mode),
-               "--lora-dir", os.path.join(models, "Lora"),
-               "--vae-dir", os.path.join(models, "VAE"),
-               "--text-encoder-dir", os.path.join(models, "text_encoder"),
-               "--esrgan-models-path", os.path.join(models, "ESRGAN")]
+        cmd = [
+            venv_python(),
+            "launch.py",
+            "--port",
+            str(self.port),
+            "--api",
+            "--skip-install",
+            "--skip-python-version-check",
+            "--no-half-vae",
+            "--disable-xformers",
+            "--cuda-malloc",
+            "--ui-settings-file",
+            settings,
+            "--ui-config-file",
+            os.path.join(self.tmp, "ui-config.json"),
+            "--ckpt-dir",
+            os.path.join(models, "checkpoints", self.mode),
+            "--lora-dir",
+            os.path.join(models, "Lora"),
+            "--vae-dir",
+            os.path.join(models, "VAE"),
+            "--text-encoder-dir",
+            os.path.join(models, "text_encoder"),
+            "--esrgan-models-path",
+            os.path.join(models, "ESRGAN"),
+        ]
 
-        self.proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, text=True,
-                                     encoding="utf-8", errors="replace")
+        self.proc = subprocess.Popen(
+            cmd,
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
 
         import threading
+
         # Same pipe-draining requirement as the boot check: an undrained pipe
         # fills and blocks the server mid-startup.
         threading.Thread(
             target=lambda: [self.log.append(l.rstrip("\n")) for l in self.proc.stdout],
-            daemon=True).start()
+            daemon=True,
+        ).start()
 
         start = time.time()
         while time.time() - start < self.timeout:
             if self.proc.poll() is not None:
-                raise RuntimeError("server exited during startup:\n" + "\n".join(self.log[-15:]))
+                raise RuntimeError(
+                    "server exited during startup:\n" + "\n".join(self.log[-15:])
+                )
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/internal/ping", timeout=2):
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.port}/internal/ping", timeout=2
+                ):
                     return self
             except Exception:
                 time.sleep(2)
@@ -1021,8 +1289,10 @@ class ServerSession:
     def post(self, path: str, payload: dict, timeout: int = 900) -> dict:
         req = urllib.request.Request(
             f"http://127.0.0.1:{self.port}{path}",
-            data=json.dumps(payload).encode(), method="POST",
-            headers={"Content-Type": "application/json"})
+            data=json.dumps(payload).encode(),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.load(r)
@@ -1034,10 +1304,16 @@ class ServerSession:
                 j = json.loads(body)
                 detail = j.get("detail") or j.get("error") or body
                 if isinstance(detail, dict):
-                    detail = detail.get("errors") or detail.get("error") or json.dumps(detail)
+                    detail = (
+                        detail.get("errors")
+                        or detail.get("error")
+                        or json.dumps(detail)
+                    )
             except Exception:
                 detail = body
-            raise RuntimeError(f"HTTP {e.code} from {path}: {str(detail)[:400]}") from None
+            raise RuntimeError(
+                f"HTTP {e.code} from {path}: {str(detail)[:400]}"
+            ) from None
 
 
 def _decode(b64: str):
@@ -1045,12 +1321,14 @@ def _decode(b64: str):
     import base64
     import io
     from PIL import Image
+
     return Image.open(io.BytesIO(base64.b64decode(b64)))
 
 
 def _looks_blank(img) -> bool:
     """True if the image carries essentially no detail (black/uniform frame)."""
     from PIL import ImageStat
+
     stat = ImageStat.Stat(img.convert("L"))
     return stat.stddev[0] < 3.0
 
@@ -1060,23 +1338,37 @@ def check_gpu_generation() -> None:
     try:
         import PIL  # noqa: F401
     except ImportError:
-        record("gpu: Pillow available", SKIP, "Pillow missing; run under the Forge venv")
+        record(
+            "gpu: Pillow available", SKIP, "Pillow missing; run under the Forge venv"
+        )
         return
 
     # Skip cleanly rather than failing confusingly when the machine simply
     # can't run this tier.
-    probe = run([venv_python(), "-c",
-                 "import torch,sys; sys.exit(0 if torch.cuda.is_available() else 3)"])
+    probe = run(
+        [
+            venv_python(),
+            "-c",
+            "import torch,sys; sys.exit(0 if torch.cuda.is_available() else 3)",
+        ]
+    )
     if probe.returncode != 0:
         record("gpu: CUDA available", SKIP, "no CUDA device visible to torch")
         return
 
     mode = ServerSession._current_mode()
-    ckpt_dir = os.path.join(os.environ.get("FORGE_MODELS_DIR", os.path.join(ROOT, "models")),
-                            "checkpoints", mode)
+    ckpt_dir = os.path.join(
+        os.environ.get("FORGE_MODELS_DIR", os.path.join(ROOT, "models")),
+        "checkpoints",
+        mode,
+    )
     have = [f for f in os.listdir(ckpt_dir)] if os.path.isdir(ckpt_dir) else []
     if not any(f.endswith((".safetensors", ".ckpt", ".gguf")) for f in have):
-        record("gpu: checkpoint available", SKIP, f"no checkpoint in {os.path.relpath(ckpt_dir, ROOT)}")
+        record(
+            "gpu: checkpoint available",
+            SKIP,
+            f"no checkpoint in {os.path.relpath(ckpt_dir, ROOT)}",
+        )
         return
 
     try:
@@ -1088,15 +1380,23 @@ def check_gpu_generation() -> None:
     try:
         with session as s:
             record("gpu: server starts", PASS, f"mode={s.mode}, port={s.port}")
-            base = {"steps": 6, "cfg_scale": 5, "sampler_name": "Euler",
-                    "prompt": "a red apple on a wooden table", "seed": 12345}
+            base = {
+                "steps": 6,
+                "cfg_scale": 5,
+                "sampler_name": "Euler",
+                "prompt": "a red apple on a wooden table",
+                "seed": 12345,
+            }
             # Flux is guidance-distilled: true CFG must stay at 1 and the
             # guidance goes through distilled_cfg_scale. cfg 5 on flux
             # produces garbage/black frames, failing the blank checks for
             # harness reasons rather than product ones. Applied to every
             # payload in this tier, including the ones not built from `base`.
-            flux_over = {"cfg_scale": 1.0, "distilled_cfg_scale": 3.5,
-                         "scheduler": "Simple"} if s.mode == "flux" else {}
+            flux_over = (
+                {"cfg_scale": 1.0, "distilled_cfg_scale": 3.5, "scheduler": "Simple"}
+                if s.mode == "flux"
+                else {}
+            )
             if flux_over:
                 base.update(flux_over, steps=8)
 
@@ -1105,27 +1405,40 @@ def check_gpu_generation() -> None:
                 r = s.post("/sdapi/v1/txt2img", dict(base, width=768, height=768))
                 imgs = r.get("images") or []
                 if not imgs:
-                    record("gpu: txt2img returns an image", FAIL, "no images in response")
+                    record(
+                        "gpu: txt2img returns an image", FAIL, "no images in response"
+                    )
                     return
                 img = _decode(imgs[0])
                 if img.size != (768, 768):
-                    record("gpu: txt2img honours requested size", FAIL,
-                           f"asked 768x768, got {img.size[0]}x{img.size[1]}")
+                    record(
+                        "gpu: txt2img honours requested size",
+                        FAIL,
+                        f"asked 768x768, got {img.size[0]}x{img.size[1]}",
+                    )
                 else:
                     record("gpu: txt2img honours requested size", PASS, "768x768")
                 if _looks_blank(img):
-                    record("gpu: txt2img output is not blank", FAIL,
-                           "image is uniform -- black frame / VAE overflow?")
+                    record(
+                        "gpu: txt2img output is not blank",
+                        FAIL,
+                        "image is uniform -- black frame / VAE overflow?",
+                    )
                 else:
                     record("gpu: txt2img output is not blank", PASS)
                 first = imgs[0]
             except Exception as e:
-                record("gpu: txt2img returns an image", FAIL, f"{type(e).__name__}: {str(e)[:200]}")
+                record(
+                    "gpu: txt2img returns an image",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:200]}",
+                )
                 return
 
             # --- determinism: same seed must reproduce the same image --------
             try:
                 from PIL import ImageChops, ImageStat
+
                 r2 = s.post("/sdapi/v1/txt2img", dict(base, width=768, height=768))
                 again = _decode((r2.get("images") or [""])[0]).convert("RGB")
                 d = ImageChops.difference(_decode(first).convert("RGB"), again)
@@ -1137,11 +1450,17 @@ def check_gpu_generation() -> None:
                 # (mean diff in the tens), so the threshold is far below that
                 # while staying well clear of float noise.
                 if diff < 2.0:
-                    record("gpu: same seed reproduces the same image", PASS,
-                           f"mean diff {diff:.2f}")
+                    record(
+                        "gpu: same seed reproduces the same image",
+                        PASS,
+                        f"mean diff {diff:.2f}",
+                    )
                 else:
-                    record("gpu: same seed reproduces the same image", FAIL,
-                           f"same seed produced a materially different image (mean diff {diff:.1f})")
+                    record(
+                        "gpu: same seed reproduces the same image",
+                        FAIL,
+                        f"same seed produced a materially different image (mean diff {diff:.1f})",
+                    )
             except Exception as e:
                 record("gpu: same seed reproduces the same image", FAIL, str(e)[:200])
 
@@ -1149,19 +1468,36 @@ def check_gpu_generation() -> None:
             # Guards the class of bug where hires silently returns the base
             # resolution or a wrongly-proportioned frame.
             try:
-                r3 = s.post("/sdapi/v1/txt2img", dict(
-                    base, width=512, height=512, enable_hr=True, hr_scale=1.5,
-                    hr_second_pass_steps=4, denoising_strength=0.35))
+                r3 = s.post(
+                    "/sdapi/v1/txt2img",
+                    dict(
+                        base,
+                        width=512,
+                        height=512,
+                        enable_hr=True,
+                        hr_scale=1.5,
+                        hr_second_pass_steps=4,
+                        denoising_strength=0.35,
+                    ),
+                )
                 hi = _decode((r3.get("images") or [""])[0])
                 if hi.size != (768, 768):
-                    record("gpu: hires fix produces the scaled size", FAIL,
-                           f"512x512 at hr_scale 1.5 should be 768x768, got {hi.size[0]}x{hi.size[1]}")
+                    record(
+                        "gpu: hires fix produces the scaled size",
+                        FAIL,
+                        f"512x512 at hr_scale 1.5 should be 768x768, got {hi.size[0]}x{hi.size[1]}",
+                    )
                 else:
-                    record("gpu: hires fix produces the scaled size", PASS, "512 -> 768")
+                    record(
+                        "gpu: hires fix produces the scaled size", PASS, "512 -> 768"
+                    )
             except Exception as e:
-                record("gpu: hires fix produces the scaled size", FAIL,
-                       f"{type(e).__name__}: {str(e)[:120]}\n         server said:\n         "
-                       + s.recent_errors())
+                record(
+                    "gpu: hires fix produces the scaled size",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:120]}\n         server said:\n         "
+                    + s.recent_errors(),
+                )
 
             # --- inpaint: the masked region changes, the rest is left alone --
             # Asserts mask ORIENTATION, not just that something happened: an
@@ -1174,61 +1510,106 @@ def check_gpu_generation() -> None:
 
                 src_img = _decode(first).convert("RGB")
                 mask = Image.new("L", src_img.size, 0)
-                mask.paste(255, (0, 0, src_img.size[0] // 2, src_img.size[1]))  # left half
+                mask.paste(
+                    255, (0, 0, src_img.size[0] // 2, src_img.size[1])
+                )  # left half
                 buf = io.BytesIO()
                 mask.save(buf, format="PNG")
                 mask_b64 = base64.b64encode(buf.getvalue()).decode()
 
-                r5 = s.post("/sdapi/v1/img2img", {
-                    "init_images": [first], "mask": mask_b64,
-                    "prompt": "a blue ceramic mug", "steps": 8, "cfg_scale": 5,
-                    "denoising_strength": 0.95, "inpainting_fill": 1,
-                    "inpaint_full_res": False, "mask_blur": 4,
-                    "width": src_img.size[0], "height": src_img.size[1], "seed": 4242,
-                    **flux_over,
-                })
+                r5 = s.post(
+                    "/sdapi/v1/img2img",
+                    {
+                        "init_images": [first],
+                        "mask": mask_b64,
+                        "prompt": "a blue ceramic mug",
+                        "steps": 8,
+                        "cfg_scale": 5,
+                        "denoising_strength": 0.95,
+                        "inpainting_fill": 1,
+                        "inpaint_full_res": False,
+                        "mask_blur": 4,
+                        "width": src_img.size[0],
+                        "height": src_img.size[1],
+                        "seed": 4242,
+                        **flux_over,
+                    },
+                )
                 out_img = _decode((r5.get("images") or [""])[0]).convert("RGB")
 
                 if out_img.size != src_img.size:
-                    record("gpu: inpaint respects the mask", FAIL,
-                           f"size changed {src_img.size} -> {out_img.size}")
+                    record(
+                        "gpu: inpaint respects the mask",
+                        FAIL,
+                        f"size changed {src_img.size} -> {out_img.size}",
+                    )
                 else:
                     w, h = src_img.size
+
                     def region_diff(box):
                         d = ImageChops.difference(src_img.crop(box), out_img.crop(box))
                         return sum(ImageStat.Stat(d).mean) / 3.0
+
                     masked = region_diff((0, 0, w // 2, h))
                     untouched = region_diff((w // 2, 0, w, h))
                     # Relative, not absolute: the VAE round-trip perturbs the
                     # whole frame slightly, so an absolute threshold would be
                     # flaky. The masked half must simply change much more.
                     if masked < 5.0:
-                        record("gpu: inpaint respects the mask", FAIL,
-                               f"masked region barely changed (mean diff {masked:.1f})")
+                        record(
+                            "gpu: inpaint respects the mask",
+                            FAIL,
+                            f"masked region barely changed (mean diff {masked:.1f})",
+                        )
                     elif masked <= untouched * 2.0:
-                        record("gpu: inpaint respects the mask", FAIL,
-                               f"mask looks ignored or inverted: masked diff {masked:.1f} "
-                               f"vs untouched {untouched:.1f}")
+                        record(
+                            "gpu: inpaint respects the mask",
+                            FAIL,
+                            f"mask looks ignored or inverted: masked diff {masked:.1f} "
+                            f"vs untouched {untouched:.1f}",
+                        )
                     else:
-                        record("gpu: inpaint respects the mask", PASS,
-                               f"masked {masked:.1f} vs untouched {untouched:.1f} mean diff")
+                        record(
+                            "gpu: inpaint respects the mask",
+                            PASS,
+                            f"masked {masked:.1f} vs untouched {untouched:.1f} mean diff",
+                        )
             except Exception as e:
-                record("gpu: inpaint respects the mask", FAIL,
-                       f"{type(e).__name__}: {str(e)[:150]}\n         server said:\n         "
-                       + s.recent_errors())
+                record(
+                    "gpu: inpaint respects the mask",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:150]}\n         server said:\n         "
+                    + s.recent_errors(),
+                )
 
             # --- img2img: consumes an image and returns a changed one --------
             try:
-                r4 = s.post("/sdapi/v1/img2img", {
-                    "init_images": [first], "prompt": "a green apple on a wooden table",
-                    "steps": 6, "cfg_scale": 5, "denoising_strength": 0.55,
-                    "width": 768, "height": 768, "seed": 999, **flux_over})
+                r4 = s.post(
+                    "/sdapi/v1/img2img",
+                    {
+                        "init_images": [first],
+                        "prompt": "a green apple on a wooden table",
+                        "steps": 6,
+                        "cfg_scale": 5,
+                        "denoising_strength": 0.55,
+                        "width": 768,
+                        "height": 768,
+                        "seed": 999,
+                        **flux_over,
+                    },
+                )
                 out = (r4.get("images") or [""])[0]
                 im = _decode(out)
                 if im.size != (768, 768):
-                    record("gpu: img2img round-trip", FAIL, f"size changed to {im.size}")
+                    record(
+                        "gpu: img2img round-trip", FAIL, f"size changed to {im.size}"
+                    )
                 elif out == first:
-                    record("gpu: img2img round-trip", FAIL, "output identical to input; img2img did nothing")
+                    record(
+                        "gpu: img2img round-trip",
+                        FAIL,
+                        "output identical to input; img2img did nothing",
+                    )
                 elif _looks_blank(im):
                     record("gpu: img2img round-trip", FAIL, "output is blank")
                 else:
@@ -1244,20 +1625,37 @@ def check_gpu_generation() -> None:
             # cheap to trigger deliberately: flash tag + CFG>1 must produce a
             # hint mentioning 'flash'.
             try:
-                r7 = s.post("/sdapi/v1/txt2img", dict(
-                    base, width=256, height=256, steps=4, cfg_scale=4.0,
-                    prompt="test <lora:harness-flash-probe:1>"))
+                r7 = s.post(
+                    "/sdapi/v1/txt2img",
+                    dict(
+                        base,
+                        width=256,
+                        height=256,
+                        steps=4,
+                        cfg_scale=4.0,
+                        prompt="test <lora:harness-flash-probe:1>",
+                    ),
+                )
                 info = json.loads(r7.get("info") or "{}")
                 comments = info.get("comments")
                 if comments is None:
-                    record("gpu: generation hints exported in info", FAIL,
-                           "info json has no 'comments' key -- Processed.js() export missing")
+                    record(
+                        "gpu: generation hints exported in info",
+                        FAIL,
+                        "info json has no 'comments' key -- Processed.js() export missing",
+                    )
                 elif "flash" not in str(comments).lower():
-                    record("gpu: generation hints exported in info", FAIL,
-                           f"flash-LoRA hint did not fire; comments={str(comments)[:120]!r}")
+                    record(
+                        "gpu: generation hints exported in info",
+                        FAIL,
+                        f"flash-LoRA hint did not fire; comments={str(comments)[:120]!r}",
+                    )
                 else:
-                    record("gpu: generation hints exported in info", PASS,
-                           "flash rule fired, comments in info json")
+                    record(
+                        "gpu: generation hints exported in info",
+                        PASS,
+                        "flash rule fired, comments in info json",
+                    )
             except Exception as e:
                 record("gpu: generation hints exported in info", FAIL, str(e)[:200])
 
@@ -1267,17 +1665,29 @@ def check_gpu_generation() -> None:
             # CLIP's loader already broke once on transformers 5; this covers the
             # DeepBooru half. First run downloads the model, hence the patience.
             try:
-                r6 = s.post("/sdapi/v1/interrogate", {"image": first, "model": "deepdanbooru"})
+                r6 = s.post(
+                    "/sdapi/v1/interrogate", {"image": first, "model": "deepdanbooru"}
+                )
                 caption = (r6 or {}).get("caption")
                 if caption and caption.strip():
-                    record("gpu: deepbooru interrogate returns tags", PASS, f"{caption[:60]!r}")
+                    record(
+                        "gpu: deepbooru interrogate returns tags",
+                        PASS,
+                        f"{caption[:60]!r}",
+                    )
                 else:
-                    record("gpu: deepbooru interrogate returns tags", FAIL,
-                           f"empty caption: {r6!r}")
+                    record(
+                        "gpu: deepbooru interrogate returns tags",
+                        FAIL,
+                        f"empty caption: {r6!r}",
+                    )
             except Exception as e:
-                record("gpu: deepbooru interrogate returns tags", FAIL,
-                       f"{type(e).__name__}: {str(e)[:150]}\n         server said:\n         "
-                       + s.recent_errors())
+                record(
+                    "gpu: deepbooru interrogate returns tags",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:150]}\n         server said:\n         "
+                    + s.recent_errors(),
+                )
     except Exception as e:
         record("gpu: session", FAIL, f"{type(e).__name__}: {str(e)[:300]}")
 
@@ -1289,6 +1699,7 @@ def check_gpu_generation() -> None:
 # the bug that mattered most in practice: on a machine without Git for Windows,
 # start.bat exited silently. These guard the fresh-install path.
 # --------------------------------------------------------------------------
+
 
 def check_release_install_boots() -> None:
     """Boot the server from a `git archive` export -- no .git, no dev files.
@@ -1308,12 +1719,15 @@ def check_release_install_boots() -> None:
         src = os.path.join(export, "src")
         os.makedirs(src, exist_ok=True)
         import tarfile
+
         with tarfile.open(tar) as t:
             t.extractall(src)
         os.remove(tar)
 
         if os.path.exists(os.path.join(src, ".git")):
-            record("clean: release export boots", FAIL, "export unexpectedly contains .git")
+            record(
+                "clean: release export boots", FAIL, "export unexpectedly contains .git"
+            )
             return
 
         settings = os.path.join(export, "config.json")
@@ -1321,23 +1735,46 @@ def check_release_install_boots() -> None:
         models = os.environ.get("FORGE_MODELS_DIR", os.path.join(ROOT, "models"))
 
         env = dict(os.environ)
-        env.update(FORGE_NO_LLM="1", FORGE_NO_CONTROLNET="1",
-                   SD_WEBUI_RESTARTING="1", PYTHONUNBUFFERED="1")
+        env.update(
+            FORGE_NO_LLM="1",
+            FORGE_NO_CONTROLNET="1",
+            SD_WEBUI_RESTARTING="1",
+            PYTHONUNBUFFERED="1",
+        )
 
         port = free_port(7930)
-        cmd = [venv_python(), "launch.py", "--port", str(port), "--api",
-               "--skip-install", "--skip-python-version-check",
-               "--ui-settings-file", settings,
-               "--ui-config-file", os.path.join(export, "ui-config.json"),
-               "--ckpt-dir", os.path.join(models, "checkpoints", "xl")]
+        cmd = [
+            venv_python(),
+            "launch.py",
+            "--port",
+            str(port),
+            "--api",
+            "--skip-install",
+            "--skip-python-version-check",
+            "--ui-settings-file",
+            settings,
+            "--ui-config-file",
+            os.path.join(export, "ui-config.json"),
+            "--ckpt-dir",
+            os.path.join(models, "checkpoints", "xl"),
+        ]
 
-        p = subprocess.Popen(cmd, cwd=src, env=env, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True,
-                             encoding="utf-8", errors="replace")
+        p = subprocess.Popen(
+            cmd,
+            cwd=src,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         log: list[str] = []
         import threading
-        threading.Thread(target=lambda: [log.append(l.rstrip("\n")) for l in p.stdout],
-                         daemon=True).start()
+
+        threading.Thread(
+            target=lambda: [log.append(l.rstrip("\n")) for l in p.stdout], daemon=True
+        ).start()
 
         booted = False
         start = time.time()
@@ -1345,7 +1782,9 @@ def check_release_install_boots() -> None:
             if p.poll() is not None:
                 break
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/internal/ping", timeout=2):
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/internal/ping", timeout=2
+                ):
                     booted = True
                     break
             except Exception:
@@ -1358,51 +1797,71 @@ def check_release_install_boots() -> None:
         time.sleep(1)
 
         if not booted:
-            record("clean: release export boots", FAIL,
-                   "server never came up from a release export:\n         "
-                   + "\n         ".join(log[-12:]))
+            record(
+                "clean: release export boots",
+                FAIL,
+                "server never came up from a release export:\n         "
+                + "\n         ".join(log[-12:]),
+            )
             return
         # NOTE: this exports committed HEAD, not the working tree -- it answers
         # "would what we are about to merge work", which is the point of a gate.
         # An uncommitted fix will look like it is still broken here.
-        record("clean: release export boots", PASS, "committed HEAD, no .git, no dev files")
+        record(
+            "clean: release export boots", PASS, "committed HEAD, no .git, no dev files"
+        )
 
         tb = [i for i, l in enumerate(log) if l.startswith("Traceback")]
         # "fatal: not a git repository" is git's own stderr leaking through the
         # version probe. Harmless, but it reads as an error on every startup of
         # every release-zip install, so it must not come back.
-        gitish = [l for l in log
-                  if "InvalidGitRepositoryError" in l
-                  or "git info" in l.lower()
-                  or "not a git repository" in l.lower()]
+        gitish = [
+            l
+            for l in log
+            if "InvalidGitRepositoryError" in l
+            or "git info" in l.lower()
+            or "not a git repository" in l.lower()
+        ]
         if tb or gitish:
             detail = []
             if gitish:
                 detail.append("git-metadata errors without a .git dir:")
                 detail += gitish[:4]
             for i in tb[:2]:
-                detail.append("\n         ".join(log[i:i + 5]))
-            record("clean: release export starts without git errors", FAIL,
-                   "\n         ".join(detail))
+                detail.append("\n         ".join(log[i : i + 5]))
+            record(
+                "clean: release export starts without git errors",
+                FAIL,
+                "\n         ".join(detail),
+            )
         else:
-            record("clean: release export starts without git errors", PASS,
-                   f"{len(log)} log lines, no tracebacks")
+            record(
+                "clean: release export starts without git errors",
+                PASS,
+                f"{len(log)} log lines, no tracebacks",
+            )
     except Exception as e:
-        record("clean: release export boots", FAIL, f"{type(e).__name__}: {str(e)[:200]}")
+        record(
+            "clean: release export boots", FAIL, f"{type(e).__name__}: {str(e)[:200]}"
+        )
     finally:
         shutil.rmtree(export, ignore_errors=True)
 
 
 def check_launcher_guards() -> None:
     """The launchers must handle missing git and must not swallow failures."""
-    bat = open(os.path.join(ROOT, "start.bat"), encoding="utf-8", errors="replace").read()
+    bat = open(
+        os.path.join(ROOT, "start.bat"), encoding="utf-8", errors="replace"
+    ).read()
     sh = open(os.path.join(ROOT, "start.sh"), encoding="utf-8", errors="replace").read()
 
     problems = []
     # git is a hard requirement: Forge clones three helper repos and runs
     # `git rev-parse` on them even when they already exist.
     if "GITURL" not in bat or "where git" not in bat:
-        problems.append("start.bat: no portable-git bootstrap (a machine without git will fail)")
+        problems.append(
+            "start.bat: no portable-git bootstrap (a machine without git will fail)"
+        )
     if "command -v git" not in sh:
         problems.append("start.sh: no git preflight check")
 
@@ -1411,15 +1870,24 @@ def check_launcher_guards() -> None:
     if "ERRORLEVEL" not in bat.upper():
         problems.append("start.bat: launch.py exit code is never checked")
     if "pause" not in bat:
-        problems.append("start.bat: no pause on failure -- the window will vanish before it can be read")
+        problems.append(
+            "start.bat: no pause on failure -- the window will vanish before it can be read"
+        )
     if ":crashed" not in bat:
         problems.append("start.bat: no crash handler")
 
     if problems:
-        record("clean: launchers guard the fresh-install path", FAIL, "\n         ".join(problems))
+        record(
+            "clean: launchers guard the fresh-install path",
+            FAIL,
+            "\n         ".join(problems),
+        )
     else:
-        record("clean: launchers guard the fresh-install path", PASS,
-               "git bootstrap + exit-code check + pause present")
+        record(
+            "clean: launchers guard the fresh-install path",
+            PASS,
+            "git bootstrap + exit-code check + pause present",
+        )
 
 
 def check_bootstrap_urls() -> None:
@@ -1428,10 +1896,16 @@ def check_bootstrap_urls() -> None:
     Only a new user ever exercises these, so link rot would be invisible here
     and fatal there.
     """
-    bat = open(os.path.join(ROOT, "start.bat"), encoding="utf-8", errors="replace").read()
+    bat = open(
+        os.path.join(ROOT, "start.bat"), encoding="utf-8", errors="replace"
+    ).read()
     urls = dict(re.findall(r'set "(PYURL|GITURL)=(\S+)"', bat))
     if not urls:
-        record("clean: bootstrap download URLs resolve", FAIL, "could not find PYURL/GITURL in start.bat")
+        record(
+            "clean: bootstrap download URLs resolve",
+            FAIL,
+            "could not find PYURL/GITURL in start.bat",
+        )
         return
 
     bad = []
@@ -1453,7 +1927,11 @@ def check_bootstrap_urls() -> None:
     if bad:
         record("clean: bootstrap download URLs resolve", FAIL, "\n         ".join(bad))
     else:
-        record("clean: bootstrap download URLs resolve", PASS, f"{len(urls)} URL(s) reachable")
+        record(
+            "clean: bootstrap download URLs resolve",
+            PASS,
+            f"{len(urls)} URL(s) reachable",
+        )
 
 
 def check_git_bootstrap_works() -> None:
@@ -1466,11 +1944,16 @@ def check_git_bootstrap_works() -> None:
         record("clean: portable git bootstrap", SKIP, "Windows-only path")
         return
     if not os.environ.get("FORGE_TEST_DEEP"):
-        record("clean: portable git bootstrap", SKIP,
-               "downloads ~38 MB; run with --deep to exercise it")
+        record(
+            "clean: portable git bootstrap",
+            SKIP,
+            "downloads ~38 MB; run with --deep to exercise it",
+        )
         return
 
-    bat = open(os.path.join(ROOT, "start.bat"), encoding="utf-8", errors="replace").read()
+    bat = open(
+        os.path.join(ROOT, "start.bat"), encoding="utf-8", errors="replace"
+    ).read()
     m = re.search(r'set "GITURL=(\S+)"', bat)
     if not m:
         record("clean: portable git bootstrap", FAIL, "GITURL not found in start.bat")
@@ -1483,25 +1966,48 @@ def check_git_bootstrap_works() -> None:
         urllib.request.urlretrieve(m.group(1), zip_path)
         os.makedirs(gitdir, exist_ok=True)
         import zipfile
+
         with zipfile.ZipFile(zip_path) as z:
             z.extractall(gitdir)
         git_exe = os.path.join(gitdir, "cmd", "git.exe")
         if not os.path.exists(git_exe):
-            record("clean: portable git bootstrap", FAIL, "cmd/git.exe missing after extraction")
+            record(
+                "clean: portable git bootstrap",
+                FAIL,
+                "cmd/git.exe missing after extraction",
+            )
             return
         # The operation that was actually failing on the reported machine.
         clone_to = os.path.join(tmp, "assets")
         proc = subprocess.run(
-            [git_exe, "clone", "--depth", "1",
-             "https://github.com/AUTOMATIC1111/stable-diffusion-webui-assets.git", clone_to],
-            capture_output=True, text=True, timeout=300)
+            [
+                git_exe,
+                "clone",
+                "--depth",
+                "1",
+                "https://github.com/AUTOMATIC1111/stable-diffusion-webui-assets.git",
+                clone_to,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
         if proc.returncode == 0 and os.path.isdir(os.path.join(clone_to, ".git")):
-            record("clean: portable git bootstrap", PASS, "fetched portable git and cloned assets")
+            record(
+                "clean: portable git bootstrap",
+                PASS,
+                "fetched portable git and cloned assets",
+            )
         else:
-            record("clean: portable git bootstrap", FAIL,
-                   (proc.stderr or proc.stdout or "clone failed")[:300])
+            record(
+                "clean: portable git bootstrap",
+                FAIL,
+                (proc.stderr or proc.stdout or "clone failed")[:300],
+            )
     except Exception as e:
-        record("clean: portable git bootstrap", FAIL, f"{type(e).__name__}: {str(e)[:200]}")
+        record(
+            "clean: portable git bootstrap", FAIL, f"{type(e).__name__}: {str(e)[:200]}"
+        )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1514,15 +2020,21 @@ def check_gpu_all_modes() -> None:
     own server start and checkpoint load.
     """
     if not os.environ.get("FORGE_TEST_ALL_MODES"):
-        record("gpu: every mode generates", SKIP, "run with --all-modes (a minute per mode)")
+        record(
+            "gpu: every mode generates",
+            SKIP,
+            "run with --all-modes (a minute per mode)",
+        )
         return
 
     models = os.environ.get("FORGE_MODELS_DIR", os.path.join(ROOT, "models"))
     available = []
     for mode in ("sd", "xl", "flux"):
         d = os.path.join(models, "checkpoints", mode)
-        if os.path.isdir(d) and any(f.lower().endswith((".safetensors", ".ckpt", ".gguf"))
-                                    for f in os.listdir(d)):
+        if os.path.isdir(d) and any(
+            f.lower().endswith((".safetensors", ".ckpt", ".gguf"))
+            for f in os.listdir(d)
+        ):
             available.append(mode)
     if not available:
         record("gpu: every mode generates", SKIP, "no checkpoints found in any mode")
@@ -1532,25 +2044,40 @@ def check_gpu_all_modes() -> None:
         try:
             with ServerSession(mode=mode) as s:
                 # Flux is slow and needs no CFG; keep every mode cheap.
-                payload = {"prompt": "a red apple on a wooden table", "steps": 6,
-                           "width": 512, "height": 512, "seed": 7,
-                           "cfg_scale": 1.0 if mode == "flux" else 5.0}
+                payload = {
+                    "prompt": "a red apple on a wooden table",
+                    "steps": 6,
+                    "width": 512,
+                    "height": 512,
+                    "seed": 7,
+                    "cfg_scale": 1.0 if mode == "flux" else 5.0,
+                }
                 r = s.post("/sdapi/v1/txt2img", payload, timeout=1800)
                 imgs = r.get("images") or []
                 if not imgs:
-                    record(f"gpu[{mode}]: generates an image", FAIL, "no image returned")
+                    record(
+                        f"gpu[{mode}]: generates an image", FAIL, "no image returned"
+                    )
                     continue
                 img = _decode(imgs[0])
                 if img.size != (512, 512):
-                    record(f"gpu[{mode}]: generates an image", FAIL,
-                           f"expected 512x512, got {img.size[0]}x{img.size[1]}")
+                    record(
+                        f"gpu[{mode}]: generates an image",
+                        FAIL,
+                        f"expected 512x512, got {img.size[0]}x{img.size[1]}",
+                    )
                 elif _looks_blank(img):
                     record(f"gpu[{mode}]: generates an image", FAIL, "output is blank")
                 else:
-                    record(f"gpu[{mode}]: generates an image", PASS, "512x512, non-blank")
+                    record(
+                        f"gpu[{mode}]: generates an image", PASS, "512x512, non-blank"
+                    )
         except Exception as e:
-            record(f"gpu[{mode}]: generates an image", FAIL,
-                   f"{type(e).__name__}: {str(e)[:200]}")
+            record(
+                f"gpu[{mode}]: generates an image",
+                FAIL,
+                f"{type(e).__name__}: {str(e)[:200]}",
+            )
 
 
 def check_download_end_to_end() -> None:
@@ -1577,29 +2104,47 @@ def check_download_end_to_end() -> None:
         os.makedirs(cats["VAE"], exist_ok=True)
 
         # Small, public, stable file -- the point is the transfer path, not size.
-        url = ("https://huggingface.co/openai/clip-vit-base-patch32/"
-               "resolve/main/config.json")
+        url = (
+            "https://huggingface.co/openai/clip-vit-base-patch32/"
+            "resolve/main/config.json"
+        )
         name, dest, status = md._download_one(url, cats["VAE"], "", lambda *_a: None)
 
         if not status.startswith("done"):
             record("downloader: end-to-end fetch", FAIL, f"status was {status!r}")
         elif not os.path.isfile(dest) or os.path.getsize(dest) == 0:
-            record("downloader: end-to-end fetch", FAIL, "file missing or empty after download")
+            record(
+                "downloader: end-to-end fetch",
+                FAIL,
+                "file missing or empty after download",
+            )
         elif os.path.dirname(os.path.abspath(dest)) != os.path.abspath(cats["VAE"]):
-            record("downloader: end-to-end fetch", FAIL, f"landed in the wrong folder: {dest}")
+            record(
+                "downloader: end-to-end fetch",
+                FAIL,
+                f"landed in the wrong folder: {dest}",
+            )
         elif os.path.exists(dest + ".part"):
             record("downloader: end-to-end fetch", FAIL, ".part file was left behind")
         else:
             # Re-running must skip rather than redownload or duplicate.
             _n2, _d2, status2 = md._download_one(url, cats["VAE"], "", lambda *_a: None)
             if not status2.startswith("already"):
-                record("downloader: end-to-end fetch", FAIL,
-                       f"second run should skip an existing file, said {status2!r}")
+                record(
+                    "downloader: end-to-end fetch",
+                    FAIL,
+                    f"second run should skip an existing file, said {status2!r}",
+                )
             else:
-                record("downloader: end-to-end fetch", PASS,
-                       f"{name} ({_fmt_bytes(os.path.getsize(dest))}), re-run skipped")
+                record(
+                    "downloader: end-to-end fetch",
+                    PASS,
+                    f"{name} ({_fmt_bytes(os.path.getsize(dest))}), re-run skipped",
+                )
     except Exception as e:
-        record("downloader: end-to-end fetch", FAIL, f"{type(e).__name__}: {str(e)[:200]}")
+        record(
+            "downloader: end-to-end fetch", FAIL, f"{type(e).__name__}: {str(e)[:200]}"
+        )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1617,19 +2162,27 @@ def check_download_end_to_end() -> None:
 #     venv\Scripts\python -m playwright install chromium
 # --------------------------------------------------------------------------
 
+
 def check_ui_regression() -> None:
     """Load the UI in a browser and exercise the controls that break."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
-        record("ui: loads and controls respond", SKIP,
-               "playwright not installed (pip install playwright && playwright install chromium)")
+        record(
+            "ui: loads and controls respond",
+            SKIP,
+            "playwright not installed (pip install playwright && playwright install chromium)",
+        )
         return
 
     try:
         session = ServerSession()
     except Exception as e:
-        record("ui: loads and controls respond", FAIL, f"server did not start: {str(e)[:200]}")
+        record(
+            "ui: loads and controls respond",
+            FAIL,
+            f"server did not start: {str(e)[:200]}",
+        )
         return
 
     with session as s:
@@ -1638,7 +2191,10 @@ def check_ui_regression() -> None:
             browser = pw.chromium.launch()
             page = browser.new_page(viewport={"width": 1600, "height": 1000})
             console_errors: list[str] = []
-            page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+            page.on(
+                "console",
+                lambda m: console_errors.append(m.text) if m.type == "error" else None,
+            )
             page.on("pageerror", lambda e: console_errors.append(f"pageerror: {e}"))
 
             def reload_page():
@@ -1657,7 +2213,7 @@ def check_ui_regression() -> None:
                 finally:
                     page.remove_listener("framenavigated", navigated)
                 if cut:
-                    del console_errors[before:cut[0]]
+                    del console_errors[before : cut[0]]
 
             try:
                 page.goto(base, wait_until="domcontentloaded", timeout=120000)
@@ -1665,7 +2221,11 @@ def check_ui_regression() -> None:
                 page.wait_for_selector("#txt2img_prompt textarea", timeout=120000)
                 record("ui: page loads and hydrates", PASS)
             except Exception as e:
-                record("ui: page loads and hydrates", FAIL, f"{type(e).__name__}: {str(e)[:200]}")
+                record(
+                    "ui: page loads and hydrates",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:200]}",
+                )
                 browser.close()
                 return
 
@@ -1679,7 +2239,9 @@ def check_ui_regression() -> None:
                 if got == "a test prompt from the harness":
                     record("ui: prompt accepts and keeps input", PASS)
                 else:
-                    record("ui: prompt accepts and keeps input", FAIL, f"read back {got!r}")
+                    record(
+                        "ui: prompt accepts and keeps input", FAIL, f"read back {got!r}"
+                    )
             except Exception as e:
                 record("ui: prompt accepts and keeps input", FAIL, str(e)[:200])
 
@@ -1694,40 +2256,63 @@ def check_ui_regression() -> None:
             try:
                 from PIL.PngImagePlugin import PngInfo as _PngInfo
                 from PIL import Image as _Image
+
                 _meta = _PngInfo()
-                _meta.add_text("parameters", "harness sendto probe\nNegative prompt: blur\nSteps: 20, Seed: 7")
+                _meta.add_text(
+                    "parameters",
+                    "harness sendto probe\nNegative prompt: blur\nSteps: 20, Seed: 7",
+                )
                 _png = os.path.join(tempfile.gettempdir(), "forge_ui_sendto_probe.png")
                 _Image.new("RGB", (96, 64), (120, 60, 20)).save(_png, pnginfo=_meta)
 
                 page.click('button[role=tab]:text-is("PNG Info")', timeout=15000)
                 page.wait_for_timeout(3000)
-                page.query_selector("#pnginfo_image input[type=file]").set_input_files(_png)
+                page.query_selector("#pnginfo_image input[type=file]").set_input_files(
+                    _png
+                )
                 page.wait_for_timeout(2500)
                 # target EXTRAS (not img2img): same replay mechanism, but it
                 # leaves no image on the img2img canvas that would skew the
                 # canvas/detect-size checks below. (The img2img + prompt-paste
                 # variant is covered by scratchpad/verify_sendto_lazy.py.)
-                page.evaluate("() => { const bs = [...document.querySelectorAll('#tab_pnginfo button')];"
-                              " const b = bs.find(x => /send to extras/i.test(x.textContent)); if (b) b.click(); }")
+                page.evaluate(
+                    "() => { const bs = [...document.querySelectorAll('#tab_pnginfo button')];"
+                    " const b = bs.find(x => /send to extras/i.test(x.textContent)); if (b) b.click(); }"
+                )
                 # switch + lazy build + replayed click + image roundtrip: poll up
                 # to ~35s (the shim itself polls the build for up to 15s).
                 got_img = False
                 for _ in range(35):
                     page.wait_for_timeout(1000)
-                    got_img = page.evaluate("() => !!document.querySelector('#tab_extras img')")
+                    got_img = page.evaluate(
+                        "() => !!document.querySelector('#tab_extras img')"
+                    )
                     if got_img:
                         break
-                cur = page.evaluate("() => { const c = get_uiCurrentTabContent && get_uiCurrentTabContent(); return c ? c.id : '?'; }")
+                cur = page.evaluate(
+                    "() => { const c = get_uiCurrentTabContent && get_uiCurrentTabContent(); return c ? c.id : '?'; }"
+                )
                 if cur == "tab_extras" and got_img:
-                    record("ui: send-to builds an unopened destination", PASS, "extras built, image delivered")
+                    record(
+                        "ui: send-to builds an unopened destination",
+                        PASS,
+                        "extras built, image delivered",
+                    )
                 else:
-                    record("ui: send-to builds an unopened destination", FAIL,
-                           f"tab={cur} (want tab_extras), image={got_img} -- the click was a no-op or the image was lost")
+                    record(
+                        "ui: send-to builds an unopened destination",
+                        FAIL,
+                        f"tab={cur} (want tab_extras), image={got_img} -- the click was a no-op or the image was lost",
+                    )
                 # leave the page back on txt2img for the tests below
                 page.click('button[role=tab]:text-is("Txt2img")', timeout=15000)
                 page.wait_for_timeout(800)
             except Exception as e:
-                record("ui: send-to builds an unopened destination", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+                record(
+                    "ui: send-to builds an unopened destination",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:160]}",
+                )
 
             # --- other lazy tabs must open and populate (COLD) ---------------
             # Settings and Extensions build lazily (gr.render on first open). A
@@ -1749,21 +2334,36 @@ def check_ui_regression() -> None:
                     txt = root.inner_text() if root else ""
                     controls = page.evaluate(
                         f"() => document.querySelectorAll('{tab_id} input, {tab_id} textarea,"
-                        f" {tab_id} select, {tab_id} table tr').length")
+                        f" {tab_id} select, {tab_id} table tr').length"
+                    )
                     if needle in txt:
-                        record(f"ui: {label} tab renders", FAIL,
-                               f"tab shows '{needle}' -- its lazy build failed")
+                        record(
+                            f"ui: {label} tab renders",
+                            FAIL,
+                            f"tab shows '{needle}' -- its lazy build failed",
+                        )
                     elif controls == 0:
-                        record(f"ui: {label} tab renders", FAIL, "opened but rendered nothing")
+                        record(
+                            f"ui: {label} tab renders",
+                            FAIL,
+                            "opened but rendered nothing",
+                        )
                     else:
                         record(f"ui: {label} tab renders", PASS, f"{controls} elements")
                 except Exception as e:
-                    record(f"ui: {label} tab renders", FAIL, f"{type(e).__name__}: {str(e)[:150]}")
+                    record(
+                        f"ui: {label} tab renders",
+                        FAIL,
+                        f"{type(e).__name__}: {str(e)[:150]}",
+                    )
 
             # --- tabs must open ---------------------------------------------
             # "the extras tab doesnt open" was a real bug; lazily-built tabs
             # are a gradio-6 specific hazard in this fork.
-            for tab_id, label in (("#tab_extras", "Extras"), ("#tab_img2img", "Img2img")):
+            for tab_id, label in (
+                ("#tab_extras", "Extras"),
+                ("#tab_img2img", "Img2img"),
+            ):
                 try:
                     # role=tab + exact text: has-text() is a substring match and
                     # would also hit "Send to img2img" style buttons.
@@ -1771,7 +2371,11 @@ def check_ui_regression() -> None:
                     page.wait_for_selector(f"{tab_id}", state="visible", timeout=30000)
                     record(f"ui: {label} tab opens", PASS)
                 except Exception as e:
-                    record(f"ui: {label} tab opens", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+                    record(
+                        f"ui: {label} tab opens",
+                        FAIL,
+                        f"{type(e).__name__}: {str(e)[:160]}",
+                    )
 
             # --- accordion checkbox must toggle ------------------------------
             # InputAccordion drives its own checkbox; a desync here is exactly
@@ -1787,13 +2391,22 @@ def check_ui_regression() -> None:
                 page.wait_for_timeout(500)
                 after = cb.is_checked()
                 if before != after:
-                    record("ui: hires-fix accordion toggles", PASS, f"{before} -> {after}")
-                    cb.click()          # leave it as we found it
+                    record(
+                        "ui: hires-fix accordion toggles", PASS, f"{before} -> {after}"
+                    )
+                    cb.click()  # leave it as we found it
                 else:
-                    record("ui: hires-fix accordion toggles", FAIL,
-                           "checkbox did not change state when clicked (stuck control)")
+                    record(
+                        "ui: hires-fix accordion toggles",
+                        FAIL,
+                        "checkbox did not change state when clicked (stuck control)",
+                    )
             except Exception as e:
-                record("ui: hires-fix accordion toggles", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+                record(
+                    "ui: hires-fix accordion toggles",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:160]}",
+                )
 
             # --- input accordions show their real value -----------------------
             # A value the server sets before inputAccordion.js builds the visible
@@ -1820,15 +2433,33 @@ def check_ui_regression() -> None:
                     }
                     return out;
                 }""")
-                n = page.evaluate("() => document.querySelectorAll('#tab_txt2img .input-accordion[data-ia-setup]').length")
+                n = page.evaluate(
+                    "() => document.querySelectorAll('#tab_txt2img .input-accordion[data-ia-setup]').length"
+                )
                 if bad:
-                    record("ui: input accordions show their real value", FAIL, "; ".join(bad)[:300])
+                    record(
+                        "ui: input accordions show their real value",
+                        FAIL,
+                        "; ".join(bad)[:300],
+                    )
                 elif not n:
-                    record("ui: input accordions show their real value", FAIL, "no input accordion was set up")
+                    record(
+                        "ui: input accordions show their real value",
+                        FAIL,
+                        "no input accordion was set up",
+                    )
                 else:
-                    record("ui: input accordions show their real value", PASS, f"{n} accordion(s) in sync")
+                    record(
+                        "ui: input accordions show their real value",
+                        PASS,
+                        f"{n} accordion(s) in sync",
+                    )
             except Exception as e:
-                record("ui: input accordions show their real value", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+                record(
+                    "ui: input accordions show their real value",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:160]}",
+                )
 
             # --- lazy tabs must not render disabled ---------------------------
             # gradio infers `interactive` from event wiring, which a gr.render
@@ -1845,12 +2476,23 @@ def check_ui_regression() -> None:
                         .filter(el => !el.closest('.webui-hidden-mounted')).length;
                 }""")
                 if n_disabled:
-                    record("ui: lazy tab controls are interactive", FAIL,
-                           f"{n_disabled} disabled control(s) in img2img -- the tab will ignore clicks")
+                    record(
+                        "ui: lazy tab controls are interactive",
+                        FAIL,
+                        f"{n_disabled} disabled control(s) in img2img -- the tab will ignore clicks",
+                    )
                 else:
-                    record("ui: lazy tab controls are interactive", PASS, "img2img fully interactive")
+                    record(
+                        "ui: lazy tab controls are interactive",
+                        PASS,
+                        "img2img fully interactive",
+                    )
             except Exception as e:
-                record("ui: lazy tab controls are interactive", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+                record(
+                    "ui: lazy tab controls are interactive",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:160]}",
+                )
 
             # --- session capture must survive leaving the tab ----------------
             # Three separate bugs made "Restore session" come back with stale
@@ -1866,6 +2508,7 @@ def check_ui_regression() -> None:
             # tab, and require them to land in last_session.json on disk.
             try:
                 import time as _time
+
                 # The server writes wherever FORGE_AI_SESSION_FILE points, which
                 # is this run's temp dir -- watching the repo path instead meant
                 # waiting for a file the server had (correctly) stopped touching,
@@ -1904,32 +2547,49 @@ def check_ui_regression() -> None:
                     page.wait_for_timeout(700)
                     if picked != "ok":
                         raise RuntimeError(f"could not select 'Resize by' -- {picked}")
-                    before_mtime = os.path.getmtime(sess_file) if os.path.exists(sess_file) else 0
+                    before_mtime = (
+                        os.path.getmtime(sess_file) if os.path.exists(sess_file) else 0
+                    )
                     # leaving the tab is the moment capture has to fire
                     page.click('button[role=tab]:text-is("Txt2img")', timeout=15000)
                     saved = None
-                    for _ in range(40):          # debounce is 3s; allow generous slack
+                    for _ in range(40):  # debounce is 3s; allow generous slack
                         page.wait_for_timeout(500)
-                        if os.path.exists(sess_file) and os.path.getmtime(sess_file) > before_mtime:
+                        if (
+                            os.path.exists(sess_file)
+                            and os.path.getmtime(sess_file) > before_mtime
+                        ):
                             try:
                                 saved = json.load(open(sess_file, encoding="utf-8"))
                             except Exception:
-                                continue         # caught mid-write
+                                continue  # caught mid-write
                             break
                     snap = ((saved or {}).get("uiSnapshots") or {}).get("Img2img") or {}
                     if saved is None:
-                        record("ui: session capture survives a tab switch", FAIL,
-                               "no save reached the server within 20s of leaving the tab")
+                        record(
+                            "ui: session capture survives a tab switch",
+                            FAIL,
+                            "no save reached the server within 20s of leaving the tab",
+                        )
                     elif snap.get("tabs resize") != "Resize by":
-                        record("ui: session capture survives a tab switch", FAIL,
-                               f"nested tab group not captured: {snap.get('tabs resize')!r}")
+                        record(
+                            "ui: session capture survives a tab switch",
+                            FAIL,
+                            f"nested tab group not captured: {snap.get('tabs resize')!r}",
+                        )
                     elif str(snap.get("Distilled CFG Scale")) != "6.5":
-                        record("ui: session capture survives a tab switch", FAIL,
-                               "value changed in Img2img was not captured when saving from"
-                               f" Txt2img: {snap.get('Distilled CFG Scale')!r}")
+                        record(
+                            "ui: session capture survives a tab switch",
+                            FAIL,
+                            "value changed in Img2img was not captured when saving from"
+                            f" Txt2img: {snap.get('Distilled CFG Scale')!r}",
+                        )
                     else:
-                        record("ui: session capture survives a tab switch", PASS,
-                               "off-tab values and nested tab selection both saved")
+                        record(
+                            "ui: session capture survives a tab switch",
+                            PASS,
+                            "off-tab values and nested tab selection both saved",
+                        )
 
                     # --- and restore must put the nested tab back --------------
                     if saved is not None:
@@ -1953,8 +2613,11 @@ def check_ui_regression() -> None:
                         if got == "Resize by":
                             record("ui: restore re-selects a nested tab", PASS)
                         else:
-                            record("ui: restore re-selects a nested tab", FAIL,
-                                   f"resize tab came back as {got!r}, not 'Resize by'")
+                            record(
+                                "ui: restore re-selects a nested tab",
+                                FAIL,
+                                f"resize tab came back as {got!r}, not 'Resize by'",
+                            )
                 finally:
                     if backup is not None:
                         with open(sess_file, "wb") as f:
@@ -1975,23 +2638,36 @@ def check_ui_regression() -> None:
                     except Exception:
                         pass
             except Exception as e:
-                record("ui: session capture survives a tab switch", FAIL,
-                       f"{type(e).__name__}: {str(e)[:160]}")
+                record(
+                    "ui: session capture survives a tab switch",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:160]}",
+                )
 
             # --- a radio in a lazy tab must actually toggle -------------------
             try:
                 before = page.evaluate(
-                    "() => Array.from(document.querySelectorAll('#resize_mode input')).map(i=>i.checked)")
+                    "() => Array.from(document.querySelectorAll('#resize_mode input')).map(i=>i.checked)"
+                )
                 page.locator("#resize_mode label").nth(1).click(timeout=10000)
                 page.wait_for_timeout(600)
                 after = page.evaluate(
-                    "() => Array.from(document.querySelectorAll('#resize_mode input')).map(i=>i.checked)")
+                    "() => Array.from(document.querySelectorAll('#resize_mode input')).map(i=>i.checked)"
+                )
                 if before != after:
                     record("ui: resize-mode radio responds", PASS)
                 else:
-                    record("ui: resize-mode radio responds", FAIL, "clicking changed nothing")
+                    record(
+                        "ui: resize-mode radio responds",
+                        FAIL,
+                        "clicking changed nothing",
+                    )
             except Exception as e:
-                record("ui: resize-mode radio responds", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+                record(
+                    "ui: resize-mode radio responds",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:160]}",
+                )
 
             # --- the img2img canvas must sync an upload to the backend -------
             # ForgeCanvas writes the uploaded image into a hidden LogicalImage
@@ -2003,27 +2679,49 @@ def check_ui_regression() -> None:
             try:
                 import base64 as _b64, io as _io
                 from PIL import Image as _Image
-                tmpimg = os.path.join(tempfile.gettempdir(), "forge_ui_canvas_probe.png")
+
+                tmpimg = os.path.join(
+                    tempfile.gettempdir(), "forge_ui_canvas_probe.png"
+                )
                 _Image.new("RGB", (128, 128), (40, 160, 90)).save(tmpimg)
                 fi = page.query_selector("#img2img_image input[type=file]")
                 if not fi:
-                    record("ui: img2img canvas syncs an upload", FAIL, "no file input on the canvas")
+                    record(
+                        "ui: img2img canvas syncs an upload",
+                        FAIL,
+                        "no file input on the canvas",
+                    )
                 else:
                     fi.set_input_files(tmpimg)
                     page.wait_for_timeout(3500)
                     blen = page.evaluate(
                         "() => { const t = document.querySelector('.logical_image_background textarea');"
-                        " return t ? (t.value || '').length : -1; }")
+                        " return t ? (t.value || '').length : -1; }"
+                    )
                     if blen < 0:
-                        record("ui: img2img canvas syncs an upload", FAIL,
-                               "the LogicalImage textbox isn't mounted -- the image can't reach the backend")
+                        record(
+                            "ui: img2img canvas syncs an upload",
+                            FAIL,
+                            "the LogicalImage textbox isn't mounted -- the image can't reach the backend",
+                        )
                     elif blen == 0:
-                        record("ui: img2img canvas syncs an upload", FAIL,
-                               "upload didn't sync into the canvas value (backend would get None)")
+                        record(
+                            "ui: img2img canvas syncs an upload",
+                            FAIL,
+                            "upload didn't sync into the canvas value (backend would get None)",
+                        )
                     else:
-                        record("ui: img2img canvas syncs an upload", PASS, f"value {blen} bytes")
+                        record(
+                            "ui: img2img canvas syncs an upload",
+                            PASS,
+                            f"value {blen} bytes",
+                        )
             except Exception as e:
-                record("ui: img2img canvas syncs an upload", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+                record(
+                    "ui: img2img canvas syncs an upload",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:160]}",
+                )
 
             # --- detect-image-size must read the real dimensions -------------
             # The 📐 button (currentImg2imgSourceResolution in ui.js) used the
@@ -2039,17 +2737,33 @@ def check_ui_regression() -> None:
                     wh = page.evaluate(
                         "() => { const w=document.querySelector('#img2img_width input');"
                         " const h=document.querySelector('#img2img_height input');"
-                        " return [w?parseFloat(w.value):-1, h?parseFloat(h.value):-1]; }")
+                        " return [w?parseFloat(w.value):-1, h?parseFloat(h.value):-1]; }"
+                    )
                     if wh[0] == 128 and wh[1] == 128:
-                        record("ui: img2img detect-size reads dimensions", PASS, f"{wh[0]}x{wh[1]}")
+                        record(
+                            "ui: img2img detect-size reads dimensions",
+                            PASS,
+                            f"{wh[0]}x{wh[1]}",
+                        )
                     else:
-                        record("ui: img2img detect-size reads dimensions", FAIL,
-                               f"expected 128x128 from the upload, got {wh[0]}x{wh[1]} "
-                               "(0 => the source-image selector matched nothing)")
+                        record(
+                            "ui: img2img detect-size reads dimensions",
+                            FAIL,
+                            f"expected 128x128 from the upload, got {wh[0]}x{wh[1]} "
+                            "(0 => the source-image selector matched nothing)",
+                        )
                 else:
-                    record("ui: img2img detect-size reads dimensions", FAIL, "no canvas file input")
+                    record(
+                        "ui: img2img detect-size reads dimensions",
+                        FAIL,
+                        "no canvas file input",
+                    )
             except Exception as e:
-                record("ui: img2img detect-size reads dimensions", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+                record(
+                    "ui: img2img detect-size reads dimensions",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:160]}",
+                )
 
             # --- switching UI mode must refresh the checkpoint list ----------
             # forge_ui_preset.change repoints the checkpoint scan dir to the
@@ -2067,7 +2781,8 @@ def check_ui_regression() -> None:
                 def _ckpt_value():
                     return page.evaluate(
                         "() => { const i=document.querySelector('.model_selection input');"
-                        " return i ? (i.value||'') : ''; }")
+                        " return i ? (i.value||'') : ''; }"
+                    )
 
                 def _ckpt_options():
                     # real user click; gradio renders the open listbox as a global
@@ -2077,18 +2792,24 @@ def check_ui_regression() -> None:
                     page.wait_for_timeout(1200)
                     o = page.evaluate(
                         "() => [...document.querySelectorAll('.options .item, ul[role=listbox] li')]"
-                        ".map(x=>x.textContent.trim().replace(/^\\u2713\\s*/,''))")
-                    page.keyboard.press("Escape"); page.wait_for_timeout(400)
+                        ".map(x=>x.textContent.trim().replace(/^\\u2713\\s*/,''))"
+                    )
+                    page.keyboard.press("Escape")
+                    page.wait_for_timeout(400)
                     return set(x for x in o if x)
 
                 def _switch(mode):
                     # real click on the radio label; wait past the delayed refresh
                     # clicks (2.5s + 6s) that land the dropdown update.
-                    page.click(f"#forge_ui_preset label:has(input[value='{mode}'])", timeout=15000)
+                    page.click(
+                        f"#forge_ui_preset label:has(input[value='{mode}'])",
+                        timeout=15000,
+                    )
                     page.wait_for_timeout(9000)
                     checked = page.evaluate(
                         "() => { const r=[...document.querySelectorAll('#forge_ui_preset input[type=radio]')];"
-                        " const c=r.find(x=>x.checked); return c?c.value:'?'; }")
+                        " const c=r.find(x=>x.checked); return c?c.value:'?'; }"
+                    )
                     return _ckpt_value(), _ckpt_options(), checked
 
                 # The fixture config's forge_preset can differ from the server's
@@ -2099,7 +2820,8 @@ def check_ui_regression() -> None:
                 # skip when they already agree.
                 radio_now = page.evaluate(
                     "() => { const r=[...document.querySelectorAll('#forge_ui_preset input[type=radio]')];"
-                    " const c=r.find(x=>x.checked); return c?c.value:'?'; }")
+                    " const c=r.find(x=>x.checked); return c?c.value:'?'; }"
+                )
                 if radio_now != start_mode:
                     _switch(start_mode)
 
@@ -2108,26 +2830,48 @@ def check_ui_regression() -> None:
 
                 problems = []
                 if not away_opts or not back_opts:
-                    problems.append(f"a mode's list read empty ({other_mode}={len(away_opts)}, {start_mode}={len(back_opts)})")
+                    problems.append(
+                        f"a mode's list read empty ({other_mode}={len(away_opts)}, {start_mode}={len(back_opts)})"
+                    )
                 if away_opts and back_opts and away_opts & back_opts:
-                    problems.append(f"checkpoints leaked across modes: {sorted(away_opts & back_opts)[:3]}")
+                    problems.append(
+                        f"checkpoints leaked across modes: {sorted(away_opts & back_opts)[:3]}"
+                    )
                 if away_val and away_val not in away_opts:
-                    problems.append(f"after ->{other_mode} the selected value {away_val!r} is not in that mode's list (stale)")
+                    problems.append(
+                        f"after ->{other_mode} the selected value {away_val!r} is not in that mode's list (stale)"
+                    )
                 if back_val and back_val not in back_opts:
-                    problems.append(f"after ->{start_mode} the selected value {back_val!r} is not in that mode's list (stale)")
+                    problems.append(
+                        f"after ->{start_mode} the selected value {back_val!r} is not in that mode's list (stale)"
+                    )
                 if problems:
-                    srv = [l for l in s.log[-40:] if "mode-switch" in l or "Model selected" in l]
-                    record("ui: mode switch refreshes checkpoint list", FAIL,
-                           "; ".join(problems) +
-                           f" || ->{other_mode}: radio={away_radio} val={away_val!r} opts({len(away_opts)})={sorted(away_opts)[:4]}"
-                           f" || ->{start_mode}: radio={back_radio} val={back_val!r} opts({len(back_opts)})={sorted(back_opts)[:4]}"
-                           f" || server: {' / '.join(x[:90] for x in srv[-4:])}")
+                    srv = [
+                        l
+                        for l in s.log[-40:]
+                        if "mode-switch" in l or "Model selected" in l
+                    ]
+                    record(
+                        "ui: mode switch refreshes checkpoint list",
+                        FAIL,
+                        "; ".join(problems)
+                        + f" || ->{other_mode}: radio={away_radio} val={away_val!r} opts({len(away_opts)})={sorted(away_opts)[:4]}"
+                        f" || ->{start_mode}: radio={back_radio} val={back_val!r} opts({len(back_opts)})={sorted(back_opts)[:4]}"
+                        f" || server: {' / '.join(x[:90] for x in srv[-4:])}",
+                    )
                 else:
-                    record("ui: mode switch refreshes checkpoint list", PASS,
-                           f"{start_mode}->{other_mode}->{start_mode}: {len(away_opts)}/{len(back_opts)} model(s), "
-                           "value tracks mode both ways")
+                    record(
+                        "ui: mode switch refreshes checkpoint list",
+                        PASS,
+                        f"{start_mode}->{other_mode}->{start_mode}: {len(away_opts)}/{len(back_opts)} model(s), "
+                        "value tracks mode both ways",
+                    )
             except Exception as e:
-                record("ui: mode switch refreshes checkpoint list", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+                record(
+                    "ui: mode switch refreshes checkpoint list",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:160]}",
+                )
 
             # --- top bar panels, speed boost, profile delete ------------------
             try:
@@ -2155,12 +2899,18 @@ def check_ui_regression() -> None:
                 def _pick(level):
                     page.click("#forge_boost_level input", timeout=15000)
                     page.wait_for_timeout(500)
-                    page.locator("ul.options li, [role=option]", has_text=level).first.click()
+                    page.locator(
+                        "ul.options li, [role=option]", has_text=level
+                    ).first.click()
                     page.wait_for_timeout(1500)
                     return _boost()
 
                 fast, off = _pick("Fast"), _pick("Off")
-                if not (fast["on"] and float(fast["threshold"]) == 0.2 and fast["level"] == "Fast"):
+                if not (
+                    fast["on"]
+                    and float(fast["threshold"]) == 0.2
+                    and fast["level"] == "Fast"
+                ):
                     problems.append(f"Fast gave {fast}")
                 if off["on"] or off["level"] != "Off":
                     problems.append(f"Off gave {off}")
@@ -2169,26 +2919,74 @@ def check_ui_regression() -> None:
                 page.wait_for_timeout(300)
                 if page.is_visible("#fh_runs"):
                     problems.append("the panel did not close")
-                if page.query_selector("#tab_txt2img .input-accordion:has-text('First Block Cache')"):
+                if page.query_selector(
+                    "#tab_txt2img .input-accordion:has-text('First Block Cache')"
+                ):
                     problems.append("First Block Cache is still on the txt2img tab")
-                record("ui: top bar panels and speed boost", FAIL if problems else PASS,
-                       "; ".join(problems) or "opens, closes, levels set the real controls")
+                # The script must borrow the bar's controls, not build its own: two sliders
+                # with this label means the header is decorating the wrong set again.
+                dupes = page.evaluate("""() => {
+                    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                    const found = [];
+                    while (w.nextNode()) {
+                        const s = w.currentNode.parentElement?.closest('.gradio-slider');
+                        if (s && s.querySelector('span')?.textContent.trim() === 'Residual difference threshold')
+                            found.push({ inBar: !!s.closest('#quicksettings'), inputs: s.querySelectorAll('input').length });
+                    }
+                    return found; }""")
+                if len(dupes) != 1 or not dupes[0]["inBar"] or not dupes[0]["inputs"]:
+                    problems.append(
+                        f"boost sliders should be exactly one set in the bar: {dupes}"
+                    )
+                record(
+                    "ui: top bar panels and speed boost",
+                    FAIL if problems else PASS,
+                    "; ".join(problems)
+                    or "opens, closes, levels set the real controls",
+                )
             except Exception as e:
-                record("ui: top bar panels and speed boost", FAIL, f"{type(e).__name__}: {str(e)[:200]}")
+                record(
+                    "ui: top bar panels and speed boost",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:200]}",
+                )
 
             try:
                 for name in ("harness-keep", "harness-drop"):
-                    s.post("/forge-ai/profiles/save", {"name": name, "state": {"uiSnapshots": {}}})
-                page.evaluate("() => document.querySelector('#fai-session-tools').remove()")
-                page.wait_for_selector("#fai-profile-select option[value='harness-drop']", state="attached", timeout=20000)
+                    s.post(
+                        "/forge-ai/profiles/save",
+                        {"name": name, "state": {"uiSnapshots": {}}},
+                    )
+                page.evaluate(
+                    "() => document.querySelector('#fai-session-tools').remove()"
+                )
+                page.wait_for_selector(
+                    "#fai-profile-select option[value='harness-drop']",
+                    state="attached",
+                    timeout=20000,
+                )
                 page.once("dialog", lambda d: d.accept())
                 page.click("#fai-profile-delete")
                 page.select_option("#fai-profile-select", "harness-drop")
-                page.wait_for_selector("#fai-profile-select option[value='harness-drop']", state="detached", timeout=10000)
-                left = page.evaluate("async () => (await (await fetch('/forge-ai/profiles')).json()).profiles")
-                record("ui: delete a saved profile", PASS if left == ["harness-keep"] else FAIL, f"left: {left}")
+                page.wait_for_selector(
+                    "#fai-profile-select option[value='harness-drop']",
+                    state="detached",
+                    timeout=10000,
+                )
+                left = page.evaluate(
+                    "async () => (await (await fetch('/forge-ai/profiles')).json()).profiles"
+                )
+                record(
+                    "ui: delete a saved profile",
+                    PASS if left == ["harness-keep"] else FAIL,
+                    f"left: {left}",
+                )
             except Exception as e:
-                record("ui: delete a saved profile", FAIL, f"{type(e).__name__}: {str(e)[:200]}")
+                record(
+                    "ui: delete a saved profile",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:200]}",
+                )
 
             # --- attributed errors must highlight the responsible control ----
             # call_queue renders recognizable errors with data-field carrying the
@@ -2217,18 +3015,31 @@ def check_ui_regression() -> None:
                     }, 1500));
                 }""")
                 if not result.get("exists"):
-                    record("ui: attributed error highlights its control", FAIL,
-                           "#txt2img_controlnet not found -- selector in error_tips is stale")
+                    record(
+                        "ui: attributed error highlights its control",
+                        FAIL,
+                        "#txt2img_controlnet not found -- selector in error_tips is stale",
+                    )
                 elif not result.get("handled"):
-                    record("ui: attributed error highlights its control", FAIL,
-                           "errorHighlight.js never processed the error div (script not loaded?)")
+                    record(
+                        "ui: attributed error highlights its control",
+                        FAIL,
+                        "errorHighlight.js never processed the error div (script not loaded?)",
+                    )
                 elif not result.get("highlighted"):
-                    record("ui: attributed error highlights its control", FAIL,
-                           "the control did not receive the error-field-highlight class")
+                    record(
+                        "ui: attributed error highlights its control",
+                        FAIL,
+                        "the control did not receive the error-field-highlight class",
+                    )
                 else:
                     record("ui: attributed error highlights its control", PASS)
             except Exception as e:
-                record("ui: attributed error highlights its control", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+                record(
+                    "ui: attributed error highlights its control",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:160]}",
+                )
 
             # --- no JS errors ------------------------------------------------
             # A broad net for gradio-6 breakage that still renders.
@@ -2256,18 +3067,33 @@ def check_ui_regression() -> None:
                 # because the tier exercises a PNG Info send before this check.
                 "Cannot read properties of undefined (reading 'inputs')",
             )
-            noise = ("favicon", "ERR_INTERNET_DISCONNECTED", "net::ERR_ABORTED",
-                     "Failed to load resource")
-            real = [e for e in console_errors
-                    if not any(n in e for n in noise) and not any(k in e for k in known)]
+            noise = (
+                "favicon",
+                "ERR_INTERNET_DISCONNECTED",
+                "net::ERR_ABORTED",
+                "Failed to load resource",
+            )
+            real = [
+                e
+                for e in console_errors
+                if not any(n in e for n in noise) and not any(k in e for k in known)
+            ]
             if real:
-                record("ui: no new JavaScript errors", FAIL,
-                       f"{len(real)} NEW console error(s):\n         "
-                       + "\n         ".join(e[:150] for e in real[:5]))
+                record(
+                    "ui: no new JavaScript errors",
+                    FAIL,
+                    f"{len(real)} NEW console error(s):\n         "
+                    + "\n         ".join(e[:150] for e in real[:5]),
+                )
             else:
                 baselined = len(console_errors) - len(real)
-                record("ui: no new JavaScript errors", PASS,
-                       f"{baselined} known pre-existing error(s) baselined" if baselined else "")
+                record(
+                    "ui: no new JavaScript errors",
+                    PASS,
+                    f"{baselined} known pre-existing error(s) baselined"
+                    if baselined
+                    else "",
+                )
 
             # --- secondary-tab audits (run LAST) -----------------------------
             # These navigate to Extras/Merger/PNG Info and select a non-default
@@ -2281,9 +3107,11 @@ def check_ui_regression() -> None:
             # disabled. Only img2img had it -- the Extras upscaler dropdowns +
             # resize/visibility sliders and the whole Merger came up dead (22
             # controls). Assert zero disabled inputs on each.
-            for _label, _tab in (("Extras", "#tab_extras"),
-                                 ("Checkpoint Merger", "#tab_modelmerger"),
-                                 ("PNG Info", "#tab_pnginfo")):
+            for _label, _tab in (
+                ("Extras", "#tab_extras"),
+                ("Checkpoint Merger", "#tab_modelmerger"),
+                ("PNG Info", "#tab_pnginfo"),
+            ):
                 try:
                     page.click(f'button[role=tab]:text-is("{_label}")', timeout=15000)
                     page.wait_for_timeout(3500)
@@ -2291,16 +3119,29 @@ def check_ui_regression() -> None:
                         "(sel) => { const r = document.querySelector(sel); if (!r) return -1;"
                         " return [...r.querySelectorAll('input:disabled, select:disabled, textarea:disabled,"
                         " button:disabled, [role=listbox][aria-disabled=true]')]"
-                        ".filter(el => !el.closest('.webui-hidden-mounted')).length; }", _tab)
+                        ".filter(el => !el.closest('.webui-hidden-mounted')).length; }",
+                        _tab,
+                    )
                     if nd < 0:
-                        record(f"ui: {_label} controls interactive", FAIL, f"{_tab} not found")
+                        record(
+                            f"ui: {_label} controls interactive",
+                            FAIL,
+                            f"{_tab} not found",
+                        )
                     elif nd:
-                        record(f"ui: {_label} controls interactive", FAIL,
-                               f"{nd} disabled control(s) -- force_interactive_components missing on this lazy tab")
+                        record(
+                            f"ui: {_label} controls interactive",
+                            FAIL,
+                            f"{nd} disabled control(s) -- force_interactive_components missing on this lazy tab",
+                        )
                     else:
                         record(f"ui: {_label} controls interactive", PASS)
                 except Exception as e:
-                    record(f"ui: {_label} controls interactive", FAIL, f"{type(e).__name__}: {str(e)[:150]}")
+                    record(
+                        f"ui: {_label} controls interactive",
+                        FAIL,
+                        f"{type(e).__name__}: {str(e)[:150]}",
+                    )
 
             # get_tab_index('mode_img2img') must return the real sub-tab index.
             # Interrogate CLIP/DeepBooru and the aspect-ratio overlay read it; the
@@ -2318,13 +3159,24 @@ def check_ui_regression() -> None:
                 idx = page.evaluate("() => get_tab_index('mode_img2img')")
                 top = page.evaluate("() => get_tab_index('tabs')")
                 if idx == 2 and top == 1:
-                    record("ui: get_tab_index returns the real sub-tab", PASS, f"inpaint={idx}, top(img2img)={top}")
+                    record(
+                        "ui: get_tab_index returns the real sub-tab",
+                        PASS,
+                        f"inpaint={idx}, top(img2img)={top}",
+                    )
                 else:
-                    record("ui: get_tab_index returns the real sub-tab", FAIL,
-                           f"inpaint sub-tab index={idx} (want 2), top img2img index={top} (want 1) "
-                           "-- interrogate would get a bogus mode")
+                    record(
+                        "ui: get_tab_index returns the real sub-tab",
+                        FAIL,
+                        f"inpaint sub-tab index={idx} (want 2), top img2img index={top} (want 1) "
+                        "-- interrogate would get a bogus mode",
+                    )
             except Exception as e:
-                record("ui: get_tab_index returns the real sub-tab", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+                record(
+                    "ui: get_tab_index returns the real sub-tab",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:160]}",
+                )
 
             # extra-networks search/sort/refresh must be visible + wired. The
             # controls bar lived under div.tab-nav (gradio 4); gradio 6 renders
@@ -2335,32 +3187,63 @@ def check_ui_regression() -> None:
             try:
                 page.click('button[role=tab]:text-is("Txt2img")', timeout=15000)
                 page.wait_for_timeout(1500)
-                page.evaluate("() => { const b = gradioApp && gradioApp().querySelector('#txt2img_extra_networks_button, button[id*=\"txt2img_extra_networks\"]'); if (b) b.click(); }")
+                page.evaluate(
+                    "() => { const b = gradioApp && gradioApp().querySelector('#txt2img_extra_networks_button, button[id*=\"txt2img_extra_networks\"]'); if (b) b.click(); }"
+                )
                 page.wait_for_timeout(1500)
-                page.evaluate("() => { const b = document.getElementById('txt2img_lora-button'); if (b) b.click(); }")
+                page.evaluate(
+                    "() => { const b = document.getElementById('txt2img_lora-button'); if (b) b.click(); }"
+                )
                 page.wait_for_timeout(2500)
-                svis = page.evaluate("() => { const e = document.getElementById('txt2img_lora_extra_search'); return e ? e.offsetParent !== null : null; }")
-                rvis = page.evaluate("() => { const e = document.getElementById('txt2img_lora_extra_refresh'); return e ? e.offsetParent !== null : null; }")
+                svis = page.evaluate(
+                    "() => { const e = document.getElementById('txt2img_lora_extra_search'); return e ? e.offsetParent !== null : null; }"
+                )
+                rvis = page.evaluate(
+                    "() => { const e = document.getElementById('txt2img_lora_extra_refresh'); return e ? e.offsetParent !== null : null; }"
+                )
                 filtered = None
                 if svis:
-                    total = page.evaluate("() => document.querySelectorAll('#txt2img_extra_tabs div.card').length")
-                    page.fill("#txt2img_lora_extra_search", "zzz_nomatch_qwerty"); page.wait_for_timeout(700)
-                    shown = page.evaluate("() => [...document.querySelectorAll('#txt2img_extra_tabs div.card')].filter(c => c.style.display !== 'none' && c.offsetParent !== null).length")
-                    page.fill("#txt2img_lora_extra_search", ""); page.wait_for_timeout(400)
+                    total = page.evaluate(
+                        "() => document.querySelectorAll('#txt2img_extra_tabs div.card').length"
+                    )
+                    page.fill("#txt2img_lora_extra_search", "zzz_nomatch_qwerty")
+                    page.wait_for_timeout(700)
+                    shown = page.evaluate(
+                        "() => [...document.querySelectorAll('#txt2img_extra_tabs div.card')].filter(c => c.style.display !== 'none' && c.offsetParent !== null).length"
+                    )
+                    page.fill("#txt2img_lora_extra_search", "")
+                    page.wait_for_timeout(400)
                     filtered = (total, shown)
                 if not svis:
-                    record("ui: extra-networks search is visible + filters", FAIL,
-                           "the Lora search box is hidden -- controls bar not built (tab-nav vs tab-wrapper)")
+                    record(
+                        "ui: extra-networks search is visible + filters",
+                        FAIL,
+                        "the Lora search box is hidden -- controls bar not built (tab-nav vs tab-wrapper)",
+                    )
                 elif not rvis:
-                    record("ui: extra-networks search is visible + filters", FAIL, "search visible but refresh button hidden")
+                    record(
+                        "ui: extra-networks search is visible + filters",
+                        FAIL,
+                        "search visible but refresh button hidden",
+                    )
                 elif filtered and filtered[0] > 0 and filtered[1] == filtered[0]:
-                    record("ui: extra-networks search is visible + filters", FAIL,
-                           f"typing a no-match term hid 0 of {filtered[0]} cards -- filter not wired")
+                    record(
+                        "ui: extra-networks search is visible + filters",
+                        FAIL,
+                        f"typing a no-match term hid 0 of {filtered[0]} cards -- filter not wired",
+                    )
                 else:
-                    record("ui: extra-networks search is visible + filters", PASS,
-                           f"search+refresh visible; filter {filtered[0] if filtered else '?'}->{filtered[1] if filtered else '?'} on no-match")
+                    record(
+                        "ui: extra-networks search is visible + filters",
+                        PASS,
+                        f"search+refresh visible; filter {filtered[0] if filtered else '?'}->{filtered[1] if filtered else '?'} on no-match",
+                    )
             except Exception as e:
-                record("ui: extra-networks search is visible + filters", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+                record(
+                    "ui: extra-networks search is visible + filters",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:160]}",
+                )
 
             # --- Send-to must also work in a SECOND concurrent session --------
             # The ScriptRunner paste registries (infotext_fields/paste_field_
@@ -2373,9 +3256,15 @@ def check_ui_regression() -> None:
             try:
                 from PIL.PngImagePlugin import PngInfo as _PngInfo
                 from PIL import Image as _Image
+
                 _meta = _PngInfo()
-                _meta.add_text("parameters", "second session probe\nNegative prompt: blur\nSteps: 20, Seed: 7")
-                _png2 = os.path.join(tempfile.gettempdir(), "forge_ui_sendto_probe2.png")
+                _meta.add_text(
+                    "parameters",
+                    "second session probe\nNegative prompt: blur\nSteps: 20, Seed: 7",
+                )
+                _png2 = os.path.join(
+                    tempfile.gettempdir(), "forge_ui_sendto_probe2.png"
+                )
                 _Image.new("RGB", (96, 64), (20, 60, 120)).save(_png2, pnginfo=_meta)
 
                 p2 = browser.new_page(viewport={"width": 1720, "height": 1100})
@@ -2386,25 +3275,42 @@ def check_ui_regression() -> None:
                 p2.wait_for_timeout(2500)
                 p2.click('button[role=tab]:text-is("PNG Info")', timeout=15000)
                 p2.wait_for_timeout(3000)
-                p2.query_selector("#pnginfo_image input[type=file]").set_input_files(_png2)
+                p2.query_selector("#pnginfo_image input[type=file]").set_input_files(
+                    _png2
+                )
                 p2.wait_for_timeout(2500)
-                p2.evaluate("() => { const bs = [...document.querySelectorAll('#tab_pnginfo button')];"
-                            " const b = bs.find(x => /send to img2img/i.test(x.textContent)); if (b) b.click(); }")
+                p2.evaluate(
+                    "() => { const bs = [...document.querySelectorAll('#tab_pnginfo button')];"
+                    " const b = bs.find(x => /send to img2img/i.test(x.textContent)); if (b) b.click(); }"
+                )
                 prm2 = None
                 for _ in range(35):
                     p2.wait_for_timeout(1000)
-                    prm2 = p2.evaluate("() => { const t = document.querySelector('#img2img_prompt textarea'); return t ? t.value : null; }")
+                    prm2 = p2.evaluate(
+                        "() => { const t = document.querySelector('#img2img_prompt textarea'); return t ? t.value : null; }"
+                    )
                     if prm2:
                         break
                 p2.close()
                 if prm2 and "second session probe" in prm2:
-                    record("ui: send-to works in a second session", PASS, "params delivered cross-rebuild")
+                    record(
+                        "ui: send-to works in a second session",
+                        PASS,
+                        "params delivered cross-rebuild",
+                    )
                 else:
-                    record("ui: send-to works in a second session", FAIL,
-                           f"prompt={prm2!r}; pageerrors={[e[:60] for e in perrs[:3]]}"
-                           " -- stale ScriptRunner paste registries poison the 2nd session")
+                    record(
+                        "ui: send-to works in a second session",
+                        FAIL,
+                        f"prompt={prm2!r}; pageerrors={[e[:60] for e in perrs[:3]]}"
+                        " -- stale ScriptRunner paste registries poison the 2nd session",
+                    )
             except Exception as e:
-                record("ui: send-to works in a second session", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+                record(
+                    "ui: send-to works in a second session",
+                    FAIL,
+                    f"{type(e).__name__}: {str(e)[:160]}",
+                )
 
             browser.close()
 
@@ -2456,13 +3362,26 @@ def main() -> int:
     ap.add_argument("--static", action="store_true", help="tier 1 only (fast)")
     ap.add_argument("--boot", action="store_true", help="tier 2 only")
     ap.add_argument("--gpu", action="store_true", help="tier 3 only (needs a free GPU)")
-    ap.add_argument("--clean", action="store_true", help="tier 4 only (fresh-install path)")
-    ap.add_argument("--ui", action="store_true", help="tier 5 only (browser; needs playwright)")
-    ap.add_argument("--all-modes", dest="all_modes", action="store_true",
-                    help="GPU tier: generate in every mode that has a checkpoint")
-    ap.add_argument("--deep", action="store_true",
-                    help="also run downloads-heavy checks (fetches portable git)")
-    ap.add_argument("--quick", action="store_true", help="static + clean, no server start")
+    ap.add_argument(
+        "--clean", action="store_true", help="tier 4 only (fresh-install path)"
+    )
+    ap.add_argument(
+        "--ui", action="store_true", help="tier 5 only (browser; needs playwright)"
+    )
+    ap.add_argument(
+        "--all-modes",
+        dest="all_modes",
+        action="store_true",
+        help="GPU tier: generate in every mode that has a checkpoint",
+    )
+    ap.add_argument(
+        "--deep",
+        action="store_true",
+        help="also run downloads-heavy checks (fetches portable git)",
+    )
+    ap.add_argument(
+        "--quick", action="store_true", help="static + clean, no server start"
+    )
     ap.add_argument("--list", action="store_true", help="list checks and exit")
     args = ap.parse_args()
 
@@ -2491,15 +3410,17 @@ def main() -> int:
         for _name, fn in CHECKS[tier]:
             try:
                 fn()
-            except Exception as e:                     # a broken check is a failure
+            except Exception as e:  # a broken check is a failure
                 record(f"{_name} (harness error)", FAIL, f"{type(e).__name__}: {e}")
 
     failed = [r for r in _results if r[1] == FAIL]
     print("\n" + "=" * 64)
-    print(f"  {len([r for r in _results if r[1] == PASS])} passed, "
-          f"{len(failed)} failed, "
-          f"{len([r for r in _results if r[1] == SKIP])} skipped "
-          f"in {time.time() - t0:.1f}s")
+    print(
+        f"  {len([r for r in _results if r[1] == PASS])} passed, "
+        f"{len(failed)} failed, "
+        f"{len([r for r in _results if r[1] == SKIP])} skipped "
+        f"in {time.time() - t0:.1f}s"
+    )
     if failed:
         print("\n  FAILED:")
         for name, _s, _d in failed:
