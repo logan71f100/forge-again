@@ -2522,9 +2522,12 @@ def check_ui_regression() -> None:
                     # a TRUSTED edit: the capture path deliberately ignores pages
                     # nobody has touched, so that a fresh load can never overwrite
                     # a real session with ui-config defaults
+                    # Steps rather than Distilled CFG Scale: that slider is hidden for
+                    # models that ignore it (chroma/schnell), and this edit has to work
+                    # whatever checkpoint the run happens to have loaded.
                     page.locator(
-                        "#img2img_distilled_cfg_scale input[type=number] >> visible=true"
-                    ).first.fill("6.5", timeout=10000)
+                        "#img2img_steps input[type=number] >> visible=true"
+                    ).first.fill("17", timeout=10000)
                     page.wait_for_timeout(300)
                     # Select the nested tab through the DOM rather than a
                     # Playwright click: gradio renders several elements per tab
@@ -2577,12 +2580,12 @@ def check_ui_regression() -> None:
                             FAIL,
                             f"nested tab group not captured: {snap.get('tabs resize')!r}",
                         )
-                    elif str(snap.get("Distilled CFG Scale")) != "6.5":
+                    elif str(snap.get("Steps")) != "17":
                         record(
                             "ui: session capture survives a tab switch",
                             FAIL,
                             "value changed in Img2img was not captured when saving from"
-                            f" Txt2img: {snap.get('Distilled CFG Scale')!r}",
+                            f" Txt2img: {snap.get('Steps')!r}",
                         )
                     else:
                         record(

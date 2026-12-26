@@ -152,6 +152,26 @@ def _panel_button(title, summary_id, meter=False):
     )
 
 
+DISTILLED_INERT_KEYS = ("chroma", "schnell")
+
+
+def checkpoint_ignores_distilled(name=None):
+    """True when Distilled CFG Scale cannot change the picture for the selected model:
+    Chroma dropped its guidance embed (real CFG only) and Schnell is guidance-distilled at
+    a fixed value. Measured identical pixels for Chroma at CFG 1 and CFG 4.
+
+    Matched on the checkpoint name on purpose: while the UI is being built, or a checkpoint
+    change is in flight, the loaded model object is still the previous model's. Only flux
+    mode offers the slider at all, so other modes report False and change nothing.
+    """
+    if shared.opts.forge_preset != "flux":
+        return False
+    if name is None:
+        name = getattr(shared.opts, "sd_model_checkpoint", "") or ""
+    low = str(name).lower()
+    return any(k in low for k in DISTILLED_INERT_KEYS)
+
+
 def _heading(title, hint, mode=""):
     return gr.HTML(f"<b>{title}</b><p>{hint}</p>", elem_classes=["fh-head", mode])
 
@@ -827,6 +847,7 @@ def forge_main_entry():
     #   CFG      <2  -> 4.0        (real CFG; 1.0 is pure blur)   back to 1.0
     #   scheduler Simple/Automatic -> Beta (converges better)     back to Simple
     #   steps    <26 -> 26         (chroma needs more than dev)   back to 20
+    #   distilled slider hidden for chroma/schnell (the model ignores it)  shown again
     # Lazy img2img may leave its components None; wire what exists.
     CHROMA_CFG = 4.0
     CHROMA_SCHEDULER = "Beta"
@@ -842,6 +863,9 @@ def forge_main_entry():
             (ui_img2img_scheduler, "scheduler"),
             (ui_txt2img_steps, "steps"),
             (ui_img2img_steps, "steps"),
+            (ui_txt2img_distilled_cfg, "distilled"),
+            (ui_img2img_distilled_cfg, "distilled"),
+            (ui_txt2img_hr_distilled_cfg, "distilled"),
         )
         if c is not None
     ]
@@ -866,6 +890,16 @@ def forge_main_entry():
                     out.append(gr.update(value="Simple"))
                 else:
                     out.append(gr.update())
+            elif kind == "distilled":
+                # Chroma dropped its guidance embed (real CFG only) and Schnell is
+                # guidance-distilled at a fixed value, so this slider cannot change
+                # the picture -- measured: identical pixels at CFG 1 and CFG 4.
+                # Name match, like the rules above; the true source is
+                # sd_model.use_distilled_cfg_scale, which is still the previous
+                # model's when .change fires.
+                out.append(
+                    gr.update(visible=not checkpoint_ignores_distilled(ckpt_name))
+                )
             else:  # steps
                 if is_chroma and (val or 0) < CHROMA_STEPS:
                     out.append(gr.update(value=CHROMA_STEPS))
