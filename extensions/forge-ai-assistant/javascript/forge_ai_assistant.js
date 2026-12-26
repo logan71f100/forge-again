@@ -195,11 +195,32 @@
 
     // Bring a control on-screen: expand its collapsed accordion and select its
     // sub-tab. Needed for dropdowns, whose option lists only render when shown.
+    // Accordions a restore had to open in order to reach a control. The user's layout
+    // should come back looking exactly as it was, only with new values in it, so these
+    // are closed again when the pass ends.
+    const openedForRestore = [];
+
+    function closeWhatRestoreOpened() {
+        while (openedForRestore.length) {
+            const acc = openedForRestore.pop();
+            const head = acc.querySelector('.label-wrap');
+            if (!head || !document.contains(acc)) continue;
+            // click only while it is still open, so a box the user (or a later step)
+            // closed in the meantime is never re-opened by us
+            const body = [...acc.children].find(c => c !== head);
+            if (body && body.getBoundingClientRect().height > 8) head.click();
+        }
+    }
+
     async function revealControl(el) {
         const acc = el.closest('.gradio-accordion');
         if (acc && !visible(el)) {
             const head = acc.querySelector('.label-wrap');
-            if (head && !visible(el)) { head.click(); await sleep(300); }
+            if (head && !visible(el)) {
+                head.click();
+                await sleep(300);
+                if (!openedForRestore.includes(acc)) openedForRestore.push(acc);
+            }
         }
         if (!visible(el)) {
             const info = tabInfoFor(el);
@@ -2406,6 +2427,7 @@
             return await applySnapshotValues(snaps, activeTab);
         } finally {
             qs?.classList.remove('fh-restoring');
+            closeWhatRestoreOpened();
         }
     }
 
