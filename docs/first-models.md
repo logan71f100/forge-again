@@ -22,7 +22,10 @@ models/ESRGAN/              upscalers
 
 One folder per mode, because the mode switcher only scans the folder for the
 mode you are in — a flux checkpoint in `models/checkpoints/xl/` will not appear.
-`FORGE_MODELS_DIR` points the whole tree somewhere else if you already have a
+File names do not matter: forge-again starts fine with no models, picks one that
+is installed, and remembers the last one you used in each mode. If you add your
+first model while it is running, press the refresh button next to the checkpoint
+list. `FORGE_MODELS_DIR` points the whole tree somewhere else if you already have a
 collection.
 
 ## SD 1.5 or SDXL
