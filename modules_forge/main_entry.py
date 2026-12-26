@@ -55,15 +55,10 @@ def bind_to_opts(comp, k, save=False, callback=None):
 def make_checkpoint_manager_ui():
     global ui_checkpoint, ui_vae, ui_clip_skip, ui_forge_unet_storage_dtype_options, ui_forge_async_loading, ui_forge_pin_shared_memory, ui_forge_inference_memory, ui_forge_preset
 
-    if shared.opts.sd_model_checkpoint in [None, 'None', 'none', '']:
-        if len(sd_models.checkpoints_list) == 0:
-            sd_models.list_models()
-        if len(sd_models.checkpoints_list) > 0:
-            shared.opts.set('sd_model_checkpoint', next(iter(sd_models.checkpoints_list.values())).name)
-
     ui_forge_preset = gr.Radio(label="UI", value=lambda: shared.opts.forge_preset, choices=['sd', 'xl', 'flux'], elem_id="forge_ui_preset")
 
     ckpt_list, vae_list = refresh_models()
+    select_installed_models()
 
     ui_checkpoint = gr.Dropdown(
         value=lambda: shared.opts.sd_model_checkpoint,
@@ -91,6 +86,9 @@ def make_checkpoint_manager_ui():
 
     def gr_refresh_models():
         a, b = refresh_models()
+        if select_installed_models():
+            return (gr.update(choices=a, value=selected_checkpoint_tile()),
+                    gr.update(choices=b, value=[os.path.basename(x) for x in shared.opts.forge_additional_modules]))
         return gr.update(choices=a), gr.update(choices=b)
 
     refresh_button = ui_common.ToolButton(value=ui_common.refresh_symbol, elem_id=f"forge_refresh_checkpoint", tooltip="Refresh")
@@ -170,6 +168,38 @@ def refresh_models():
         module_list.update(vae_files)
 
     return ckpt_list, module_list.keys()
+
+
+def selected_checkpoint_tile():
+    """The selected checkpoint spelled exactly as the dropdown lists it, or None."""
+    info = sd_models.checkpoint_aliases.get(shared.opts.sd_model_checkpoint)
+    if info is None:
+        return None
+    return info.short_title if shared.opts.sd_checkpoint_dropdown_use_short else info.name
+
+
+def select_installed_models():
+    """Replace a selection that is not installed with one that is. Covers a fresh
+    install (nothing selected until the first download) and deleted files.
+    Returns True if the selection changed."""
+    sm = _load_set_mode()
+    mode = shared.opts.forge_preset if shared.opts.forge_preset in sm.MODELS else 'xl'
+    changed = False
+
+    if sd_models.checkpoints_list and shared.opts.sd_model_checkpoint not in sd_models.checkpoint_aliases:
+        last = (shared.opts.data.get('forge_mode_checkpoints') or {}).get(mode)
+        name = sm.pick_checkpoint(mode, last)
+        if name not in sd_models.checkpoint_aliases:   # e.g. a custom --ckpt-dir
+            name = next(iter(sd_models.checkpoints_list.values())).name
+        changed = shared.opts.set('sd_model_checkpoint', name)
+
+    if mode == 'flux' and not all(os.path.exists(x) for x in shared.opts.forge_additional_modules or ['']):
+        changed = shared.opts.set('forge_additional_modules', sm.installed_modules(mode)) or changed
+
+    if changed:
+        shared.opts.save(shared.config_filename)
+        refresh_model_loading_parameters()
+    return changed
 
 
 def ui_refresh_memory_management_settings(model_memory, async_loading, pin_shared_memory):
@@ -274,7 +304,7 @@ def modules_change(module_values:list, save=True, refresh=True) -> bool:
     flux_only = set()
     try:
         sm = _load_set_mode()
-        flux_only = {os.path.basename(p).lower() for p in sm.MODELS['flux']['mods']}
+        flux_only = {os.path.basename(p).lower() for p in sm.MODELS['flux']['mods'] + sm.installed_modules('flux')}
     except Exception:
         pass
     is_flux = getattr(shared.opts, 'forge_preset', 'xl') == 'flux'
@@ -562,17 +592,16 @@ def _apply_mode_inplace(mode):
         # module_list scanned from models_path, would silently drop them to []). This
         # mirrors what set_mode.py writes to config.json for a restart-based switch.
         shared.opts.set('forge_additional_modules', list(m['mods']))
-        checkpoint_change(m['ckpt'], save=False, refresh=False)
+        # set directly: with no checkpoint in this mode, checkpoint_change() would
+        # leave the previous mode's selected
+        shared.opts.set('sd_model_checkpoint', m['ckpt'])
+        shared.opts.data['forge_mode_checkpoints'] = m['mode_checkpoints']
+        select_installed_models()
         refresh_model_loading_parameters()   # sets model_data.forge_loading_parameters + need_global_unload
 
         shared.opts.save(shared.config_filename)
 
-        # the dropdown's value must be one of its choices exactly. The tiles may be
-        # bare filenames (short-name mode) or "filename [hash]" -- match m['ckpt']
-        # against the freshly-scanned tiles so the format lines up either way.
-        value = m['ckpt']
-        if ckpt_list:
-            value = next((c for c in ckpt_list if c == m['ckpt'] or c.startswith(m['ckpt'])), m['ckpt'])
+        value = selected_checkpoint_tile()
         vae_value = [os.path.basename(x) for x in m['mods']]
         return ckpt_list, value, vae_value, vae_list
     except Exception as _e:
