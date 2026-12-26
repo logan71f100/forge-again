@@ -1923,10 +1923,10 @@ def check_ui_regression() -> None:
                     elif snap.get("tabs resize") != "Resize by":
                         record("ui: session capture survives a tab switch", FAIL,
                                f"nested tab group not captured: {snap.get('tabs resize')!r}")
-                    elif str(snap.get("Steps")) != "17":
+                    elif str(snap.get("Sampling steps")) != "17":
                         record("ui: session capture survives a tab switch", FAIL,
                                "value changed in Img2img was not captured when saving from"
-                               f" Txt2img: {snap.get('Steps')!r}")
+                               f" Txt2img: {snap.get('Sampling steps')!r}")
                     else:
                         record("ui: session capture survives a tab switch", PASS,
                                "off-tab values and nested tab selection both saved")
@@ -2173,17 +2173,23 @@ def check_ui_regression() -> None:
                     problems.append("First Block Cache is still on the txt2img tab")
                 # The script must borrow the bar's controls, not build its own: two sliders
                 # with this label means the header is decorating the wrong set again.
+                # Count SLIDER ELEMENTS, not text nodes: a label can appear as more
+                # than one text node inside the same control, which once read as 15
+                # copies of a control there has always been exactly one of.
                 dupes = page.evaluate("""() => {
+                    const found = new Set();
                     const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-                    const found = [];
                     while (w.nextNode()) {
                         const s = w.currentNode.parentElement?.closest('.gradio-slider');
-                        if (s && s.querySelector('span')?.textContent.trim() === 'Residual difference threshold')
-                            found.push({ inBar: !!s.closest('#quicksettings'), inputs: s.querySelectorAll('input').length });
+                        if (s && s.querySelector('span')?.textContent.trim() === 'Residual difference threshold') found.add(s);
                     }
-                    return found; }""")
-                if len(dupes) != 1 or not dupes[0]["inBar"] or not dupes[0]["inputs"]:
-                    problems.append(f"boost sliders should be exactly one set in the bar: {dupes}")
+                    return { sliders: found.size,
+                             inBar: [...found].filter(s => s.closest('#quicksettings')).length,
+                             inputs: [...found].map(s => s.querySelectorAll('input').length),
+                             bars: document.querySelectorAll('#quicksettings').length }; }""")
+                if (dupes["sliders"] != 1 or dupes["inBar"] != 1 or dupes["bars"] != 1
+                        or not all(dupes["inputs"])):
+                    problems.append(f"boost sliders should be exactly one live set in the bar: {dupes}")
                 # Chroma/Schnell ignore Distilled CFG Scale (measured: identical pixels at
                 # CFG 1 and CFG 4), so the slider is hidden for them at creation.
                 inert = page.evaluate("""async () => {
