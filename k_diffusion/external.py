@@ -63,6 +63,10 @@ class ForgeScheduleLinker(nn.Module):
         if n is None:
             return sampling.append_zero(self.sigmas.flip(0))
         t_max = len(self.sigmas) - 1
+        if self.predictor.prediction_type == 'const':
+            # flow models: t is not an index into sigmas, and t=0 would put a second zero at the end
+            idx = torch.linspace(t_max, 0, n + 1, device=self.sigmas.device)[:-1].round().long()
+            return sampling.append_zero(self.sigmas[idx])
         t = torch.linspace(t_max, 0, n, device=self.sigmas.device)
         return sampling.append_zero(self.t_to_sigma(t))
 
