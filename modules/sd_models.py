@@ -497,7 +497,7 @@ def forge_model_reload():
     checkpoint_info = model_data.forge_loading_parameters['checkpoint_info']
 
     if checkpoint_info is None:
-        raise ValueError('You do not have any model! Please download at least one model in [models/Stable-diffusion].')
+        raise ValueError(f'You do not have any model! Please download at least one model into [{cmd_opts.ckpt_dir or model_path}], then press the refresh button next to the checkpoint list.')
 
     state_dict = checkpoint_info.filename
     additional_state_dicts = model_data.forge_loading_parameters.get('additional_modules', [])
