@@ -2005,6 +2005,12 @@ span[data-testid="block-info"]{
 #quicksettings.fh-restoring .fh-tune{ visibility: visible; }
 .fh-sr{ position: absolute !important; width: 1px !important; min-width: 1px !important; height: 1px; overflow: hidden !important; clip-path: inset(50%); }
 
+/* A multi-select's x and arrow would otherwise ride the last row of chips and sit low in the field. */
+#quicksettings .fh-pop .gradio-dropdown .wrap-inner{ padding-right: 58px !important; }
+#quicksettings .fh-pop .gradio-dropdown :is(.token-remove.remove-all, .icon-wrap){ position: absolute; top: 50%; transform: translateY(-50%); }
+#quicksettings .fh-pop .gradio-dropdown .icon-wrap{ right: 8px; }
+#quicksettings .fh-pop .gradio-dropdown .token-remove.remove-all{ right: 27px; }
+
 @media (max-width: 700px){
     #quicksettings > .fh-mode, #quicksettings > .fh-model, #quicksettings > .fh-wrap{ flex: 1 1 100% !important; max-width: none; }
 }
