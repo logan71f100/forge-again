@@ -10,7 +10,7 @@
 > `dfdcbab6`, plus a skim of forge-classic.
 
 How this fork brought a customized Gradio-4.40 Forge install up to the current
-stack — **Gradio 6.20, transformers 5.14, huggingface-hub 1.x, diffusers 0.39,
+stack — **Gradio 6.34, transformers 5.27, huggingface-hub 2.x, diffusers 0.43,
 torch 2.13+cu126, Python 3.12** — in a single migration, then packaged it to boot
 from one script. Kept as a record of what the port involved and the API breakages
 worth knowing if you maintain something similar. **The port is complete** — every
@@ -106,10 +106,10 @@ item below is done and running.
 ## Modernization ledger
 | component | was | now |
 |---|---|---|
-| gradio | 4.40.0 | 6.20.0 |
-| huggingface-hub | 0.26.2 | 1.5+ |
-| transformers | 4.46.1 | 5.14.1 |
-| diffusers | 0.31.0 | 0.39.0 |
+| gradio | 4.40.0 | 6.34.0 |
+| huggingface-hub | 0.26.2 | 2.4+ |
+| transformers | 4.46.1 | 5.27.1 |
+| diffusers | 0.31.0 | 0.43.0 |
 | accelerate | 0.31.0 | 1.14.0 |
 | peft | 0.13.2 | 0.19.1 |
 | fastapi | 0.104.1 | 0.1xx |

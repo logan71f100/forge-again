@@ -425,6 +425,11 @@ SESSION_UI_CONFIG = {
     "txt2img/Styles/value": [],
     "txt2img/Hires. fix/value": "Follow txt2img",
     "txt2img/Prompt/value": "",
+    # set_mode-owned controls: ui-config holds the MODE's default while a fresh
+    # page builds its own (flux page builds CFG=4, ui-config says 1.0), so a
+    # user value equal to the recorded default must still be kept.
+    "txt2img/CFG Scale/value": 1.0,
+    "txt2img/Denoising strength/value": 0.3,
 }
 
 SESSION_SNAPSHOT = {
@@ -446,6 +451,11 @@ SESSION_SNAPSHOT = {
         "ControlNet Unit 1 > (start)": "7",              # SAME decoration, but the prefix names it
         "Prompt": "a cat",                               # CHANGED
         "Height": "1000",                                # no record, not a default we can name
+        "CFG Scale": "1",                                # KEPT: equals the ui-config record, but
+                                                         # that record is set_mode's (flux) while a
+                                                         # fresh flux page builds CFG=4 -- the user's
+                                                         # real value was pruned and never came back
+        "Hires. fix > Denoising strength": "0.3",        # same trap via the section prefix
         "fill": "original",                              # radio moved OFF its first option
         "__subtab": "Generation",
     },
@@ -456,8 +466,12 @@ SESSION_SNAPSHOT = {
     },
 }
 
-SESSION_EXPECTED = {"Txt2img": {"Prompt", "Height", "fill", "__subtab", "Balanced",
-                                "ControlNet Unit 1 > (start)"}}
+SESSION_EXPECTED = {"Txt2img": {"Prompt", "Height", "CFG Scale", "Sampling steps", "Width",
+                                "fill", "__subtab", "Balanced",
+                                "Hires. fix > Denoising strength",
+                                "ControlNet Unit 1 > (start)"}}  # Sampling steps/Width: the
+                                # mode-owned rule keeps them even when they match the
+                                # recorded value -- it is set_mode's, not the page's default
 
 
 def check_session_pruning() -> None:
@@ -937,24 +951,6 @@ class ServerSession:
 
         json.dump(data, open(settings, "w", encoding="utf-8"), indent=4)
 
-        # Build the First Block Cache accordion with the OPPOSITE of what this
-        # session's mode pushes on page load, so "ui: input accordions show
-        # their real value" always sees a server-pushed value that differs from
-        # the built one -- the case inputAccordion.js used to lose. Unseeded, a
-        # mode that builds and pushes the same value never exercises the race.
-        # The fixture carries no forge_preset unless the flux branch above set
-        # one, so the server falls back to the option default, 'sd'.
-        try:
-            import importlib.util as _ilu
-            _spec = _ilu.spec_from_file_location("forge_set_mode_seed", os.path.join(ROOT, "set_mode.py"))
-            _sm = _ilu.module_from_spec(_spec)
-            _spec.loader.exec_module(_sm)
-            _pushed = bool(_sm.MODELS.get(data.get("forge_preset", "sd"), {}).get("fbc", False))
-            _key = f"customscript/forge_first_block_cache.py/txt2img/{_sm.FBC_TITLE}/value"
-            json.dump({_key: not _pushed}, open(os.path.join(self.tmp, "ui-config.json"), "w", encoding="utf-8"), indent=4)
-        except Exception:
-            pass   # best-effort: the check still runs, just without a forced mismatch
-
         env = dict(os.environ)
         env.update(FORGE_NO_LLM="1", SD_WEBUI_RESTARTING="1", PYTHONUNBUFFERED="1",
                    # Only config.json was being isolated. The UI tier opens
@@ -963,7 +959,8 @@ class ServerSession:
                    # REAL last_session.json -- so a later restore dragged the
                    # user into an img2img tab they had never configured, and
                    # paid the cost of building it. Give the harness its own.
-                   FORGE_AI_SESSION_FILE=os.path.join(self.tmp, "last_session.json"))
+                   FORGE_AI_SESSION_FILE=os.path.join(self.tmp, "last_session.json"),
+                   FORGE_AI_PROFILES_FILE=os.path.join(self.tmp, "ui_profiles.json"))
 
         cmd = [venv_python(), "launch.py", "--port", str(self.port), "--api",
                "--skip-install", "--skip-python-version-check", "--no-half-vae",
@@ -1644,6 +1641,24 @@ def check_ui_regression() -> None:
             page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
             page.on("pageerror", lambda e: console_errors.append(f"pageerror: {e}"))
 
+            def reload_page():
+                # A reload cuts the old page's open connections and gradio logs
+                # each as an error; drop those, keep the new page's.
+                before = len(console_errors)
+                cut = []
+
+                def navigated(frame):
+                    if frame == page.main_frame:
+                        cut.append(len(console_errors))
+
+                page.on("framenavigated", navigated)
+                try:
+                    page.reload(wait_until="domcontentloaded", timeout=120000)
+                finally:
+                    page.remove_listener("framenavigated", navigated)
+                if cut:
+                    del console_errors[before:cut[0]]
+
             try:
                 page.goto(base, wait_until="domcontentloaded", timeout=120000)
                 # Gradio hydrates after load; wait for a control to exist.
@@ -1865,8 +1880,8 @@ def check_ui_regression() -> None:
                     # nobody has touched, so that a fresh load can never overwrite
                     # a real session with ui-config defaults
                     page.locator(
-                        "#img2img_distilled_cfg_scale input[type=number] >> visible=true"
-                    ).first.fill("6.5", timeout=10000)
+                        "#img2img_steps input[type=number] >> visible=true"
+                    ).first.fill("17", timeout=10000)
                     page.wait_for_timeout(300)
                     # Select the nested tab through the DOM rather than a
                     # Playwright click: gradio renders several elements per tab
@@ -1908,17 +1923,17 @@ def check_ui_regression() -> None:
                     elif snap.get("tabs resize") != "Resize by":
                         record("ui: session capture survives a tab switch", FAIL,
                                f"nested tab group not captured: {snap.get('tabs resize')!r}")
-                    elif str(snap.get("Distilled CFG Scale")) != "6.5":
+                    elif str(snap.get("Sampling steps")) != "17":
                         record("ui: session capture survives a tab switch", FAIL,
                                "value changed in Img2img was not captured when saving from"
-                               f" Txt2img: {snap.get('Distilled CFG Scale')!r}")
+                               f" Txt2img: {snap.get('Sampling steps')!r}")
                     else:
                         record("ui: session capture survives a tab switch", PASS,
                                "off-tab values and nested tab selection both saved")
 
                     # --- and restore must put the nested tab back --------------
                     if saved is not None:
-                        page.reload(wait_until="domcontentloaded", timeout=120000)
+                        reload_page()
                         page.wait_for_timeout(4000)
                         page.click("#fai-restore-session", timeout=15000)
                         got = None
@@ -1953,7 +1968,7 @@ def check_ui_regression() -> None:
                     # lands. Reloading resets both at once, and re-opening
                     # img2img leaves the tab the following checks expect.
                     try:
-                        page.reload(wait_until="domcontentloaded", timeout=120000)
+                        reload_page()
                         page.wait_for_timeout(3000)
                         page.click('button[role=tab]:text-is("Img2img")', timeout=15000)
                         page.wait_for_timeout(2500)
@@ -2113,6 +2128,94 @@ def check_ui_regression() -> None:
                            "value tracks mode both ways")
             except Exception as e:
                 record("ui: mode switch refreshes checkpoint list", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+
+            # --- top bar panels, speed boost, profile delete ------------------
+            try:
+                problems = []
+                page.click(".fh-wrap:has(#fh_mem_sum) .fh-open", timeout=15000)
+                page.wait_for_timeout(800)
+                covered = page.evaluate("""() => {
+                    const p = document.querySelector('.fh-shown .fh-pop'), r = p.getBoundingClientRect(), out = new Set();
+                    for (let x = r.x + 8; x < r.right - 20; x += 12) for (let y = r.y + 8; y < Math.min(r.bottom, innerHeight) - 8; y += 12) {
+                        const e = document.elementFromPoint(x, y);
+                        if (e && !p.contains(e)) out.add(e.closest('[id]')?.id || e.className);
+                    }
+                    return [...out]; }""")
+                if covered:
+                    problems.append(f"drawn over the open panel: {covered}")
+                if not page.is_visible("#fh_runs"):
+                    problems.append("the Speed and memory panel did not open")
+
+                def _boost():
+                    return page.evaluate("""() => ({
+                        level: document.querySelector('#forge_boost_level input').value.split(':')[0],
+                        on: document.querySelector('.fh-sr input').checked,
+                        threshold: document.querySelector('.fh-tune input[type=range]').value})""")
+
+                def _pick(level):
+                    page.click("#forge_boost_level input", timeout=15000)
+                    page.wait_for_timeout(500)
+                    page.locator("ul.options li, [role=option]", has_text=level).first.click()
+                    page.wait_for_timeout(1500)
+                    return _boost()
+
+                fast, off = _pick("Fast"), _pick("Off")
+                if not (fast["on"] and float(fast["threshold"]) == 0.2 and fast["level"] == "Fast"):
+                    problems.append(f"Fast gave {fast}")
+                if off["on"] or off["level"] != "Off":
+                    problems.append(f"Off gave {off}")
+                page.keyboard.press("Escape")
+                page.mouse.click(5, 600)
+                page.wait_for_timeout(300)
+                if page.is_visible("#fh_runs"):
+                    problems.append("the panel did not close")
+                if page.query_selector("#tab_txt2img .input-accordion:has-text('First Block Cache')"):
+                    problems.append("First Block Cache is still on the txt2img tab")
+                # The script must borrow the bar's controls, not build its own: two sliders
+                # with this label means the header is decorating the wrong set again.
+                # Count SLIDER ELEMENTS, not text nodes: a label can appear as more
+                # than one text node inside the same control, which once read as 15
+                # copies of a control there has always been exactly one of.
+                dupes = page.evaluate("""() => {
+                    const found = new Set();
+                    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                    while (w.nextNode()) {
+                        const s = w.currentNode.parentElement?.closest('.gradio-slider');
+                        if (s && s.querySelector('span')?.textContent.trim() === 'Residual difference threshold') found.add(s);
+                    }
+                    return { sliders: found.size,
+                             inBar: [...found].filter(s => s.closest('#quicksettings')).length,
+                             inputs: [...found].map(s => s.querySelectorAll('input').length),
+                             bars: document.querySelectorAll('#quicksettings').length }; }""")
+                if (dupes["sliders"] != 1 or dupes["inBar"] != 1 or dupes["bars"] != 1
+                        or not all(dupes["inputs"])):
+                    problems.append(f"boost sliders should be exactly one live set in the bar: {dupes}")
+                # Chroma/Schnell ignore Distilled CFG Scale (measured: identical pixels at
+                # CFG 1 and CFG 4), so the slider is hidden for them at creation.
+                inert = page.evaluate("""async () => {
+                    const o = await (await fetch('/sdapi/v1/options')).json();
+                    return { ckpt: o.sd_model_checkpoint || '',
+                             shown: !!document.getElementById('txt2img_distilled_cfg_scale') }; }""")
+                if any(k in inert["ckpt"].lower() for k in ("chroma", "schnell")) and inert["shown"]:
+                    problems.append(f"Distilled CFG Scale still shown for {inert['ckpt']}")
+                record("ui: top bar panels and speed boost", FAIL if problems else PASS,
+                       "; ".join(problems) or "opens, closes, levels set the real controls")
+            except Exception as e:
+                record("ui: top bar panels and speed boost", FAIL, f"{type(e).__name__}: {str(e)[:200]}")
+
+            try:
+                for name in ("harness-keep", "harness-drop"):
+                    s.post("/forge-ai/profiles/save", {"name": name, "state": {"uiSnapshots": {}}})
+                page.evaluate("() => document.querySelector('#fai-session-tools').remove()")
+                page.wait_for_selector("#fai-profile-select option[value='harness-drop']", state="attached", timeout=20000)
+                page.once("dialog", lambda d: d.accept())
+                page.click("#fai-profile-delete")
+                page.select_option("#fai-profile-select", "harness-drop")
+                page.wait_for_selector("#fai-profile-select option[value='harness-drop']", state="detached", timeout=10000)
+                left = page.evaluate("async () => (await (await fetch('/forge-ai/profiles')).json()).profiles")
+                record("ui: delete a saved profile", PASS if left == ["harness-keep"] else FAIL, f"left: {left}")
+            except Exception as e:
+                record("ui: delete a saved profile", FAIL, f"{type(e).__name__}: {str(e)[:200]}")
 
             # --- attributed errors must highlight the responsible control ----
             # call_queue renders recognizable errors with data-field carrying the

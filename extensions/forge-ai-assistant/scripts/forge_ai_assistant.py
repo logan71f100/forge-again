@@ -943,7 +943,7 @@ BOT_STATE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__
 
 # Named settings profiles ({name: {ts, uiSnapshots, uiActiveTab}}) — saved via
 # the 💾 button next to the profile dropdown in Forge's top bar.
-PROFILES_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui_profiles.json")
+PROFILES_FILE = os.environ.get("FORGE_AI_PROFILES_FILE") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui_profiles.json")
 
 
 def _profiles_load():
@@ -982,6 +982,26 @@ _UI_CONFIG_TAB_ALIAS = {
     "png info": "pnginfo",
     "spaces": "space",
     "model downloader": "model_downloader",
+}
+
+# Controls set_mode.py writes into ui-config.json whenever the UI mode changes.
+# For these the recorded value is the MODE's, while a fresh page builds the
+# slider's own default, and the two differ (the test harness deliberately seeds
+# that mismatch for the First Block Cache). A user value equal to the mode's
+# recorded default -- chroma at CFG 1, exactly "txt2img/CFG Scale/value" in
+# flux mode -- was therefore pruned as "untouched default" and then came back
+# as neither: not from the fresh build (its own default, e.g. 4), and not from
+# restore, whose entry no longer existed. That is the one loss this subsystem's
+# contract forbids, so mode-owned controls are never pruned. Restoring a value
+# that is already on screen is a no-op; the cost is ~14 entries per tab.
+_MODE_OWNED_TABS = ("txt2img", "img2img")
+_MODE_OWNED_LABELS = {
+    "width", "height", "cfg scale", "distilled cfg scale", "denoising strength",
+    "sampling steps", "sampling method", "schedule type", "upscaler",
+    "masked content", "inpaint area", "mask blur",
+    "only masked padding, pixels",
+    # set_mode.py's FBC_TITLE; its built state and the mode's push deliberately differ
+    "first block cache (faster sampling: sd, sdxl, flux, chroma)",
 }
 
 _ui_config_cache = {"mtime": None, "exact": None, "labels": None, "steps": None,
@@ -1275,6 +1295,14 @@ def _prune_default_values(snapshots):
             # default would be dropped by the comparison below anyway.
             if str(val).strip() == "":
                 continue
+            # Mode-owned controls are never judged from ui-config defaults
+            # (see _MODE_OWNED_LABELS). The prefixed capture of the same
+            # control ("Hires. fix > Denoising strength") is covered too,
+            # because set_mode rewrites that ui-config key as well.
+            if (tab_token in _MODE_OWNED_TABS
+                    and _norm_label(label).lower() in _MODE_OWNED_LABELS):
+                kept[label] = val
+                continue
             # a section prefix ("Replacer > ...") is often a tab of its own
             tabs = [tab_token]
             if " > " in label:
@@ -1315,23 +1343,22 @@ def _prune_default_values(snapshots):
 
 
 def _session_save(state):
-    # Keep one generation of backup: a save from a fresh/near-default page must
-    # never be able to DESTROY the previous real session. Only rotate when the
-    # incoming state is not obviously poorer than what it replaces (fewer tabs
-    # or dramatically fewer captured controls == suspicious downgrade; keep the
-    # old file as .prev either way so recovery is always possible).
+    # Keep one generation of backup, rotated on EVERY save: .prev is always the
+    # state as it was immediately before this write, so a bad save is one file
+    # away from being undone.
     try:
         if os.path.exists(SESSION_FILE):
             with open(SESSION_FILE, "r", encoding="utf-8") as f:
                 old = json.load(f)
             old_tabs = old.get("uiSnapshots") or {}
             new_tabs = state.get("uiSnapshots") or {}
-            old_n = sum(len(v) for v in old_tabs.values())
-            new_n = sum(len(v) for v in new_tabs.values())
-            if len(old_tabs) > len(new_tabs) or new_n < old_n // 2:
-                # downgrade-looking save: preserve the richer state as .prev
-                with open(SESSION_FILE + ".prev", "w", encoding="utf-8") as f:
-                    json.dump(old, f)
+            # Rotating only on downgrade-shaped saves was not enough: because the
+            # merge below lets one touched tab overwrite that same tab, a page
+            # carrying defaults (a reload that landed on mode defaults, an
+            # automated check) replaces real values while looking perfectly
+            # normal, and nothing was preserved.
+            with open(SESSION_FILE + ".prev", "w", encoding="utf-8") as f:
+                json.dump(old, f)
             # MERGE per tab rather than replace. The page can only ever capture
             # the tab that is mounted, so a save legitimately carries a SUBSET
             # of what the user has configured; writing it verbatim quietly threw
@@ -1776,6 +1803,19 @@ def on_app_started(demo, app):
         try:
             p = _profiles_load()
             p[name] = payload.get("state") or {}
+            _profiles_store(p)
+            return {"ok": True, "profiles": sorted(p.keys())}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    @app.post("/forge-ai/profiles/delete")
+    def profiles_delete(payload: dict = Body(...)):
+        name = str(payload.get("name", ""))
+        try:
+            p = _profiles_load()
+            if name not in p:
+                return {"ok": False, "error": f"no profile named '{name}'"}
+            del p[name]
             _profiles_store(p)
             return {"ok": True, "profiles": sorted(p.keys())}
         except Exception as e:
