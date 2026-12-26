@@ -2018,6 +2018,8 @@ span[data-testid="block-info"]{
 }
 
 /* style.css line 13 zeroes .block.padded padding, which was invisible while gradio 4 painted
-   blocks transparent. Gradio 6 gives every block a background, so text sits on the border.
-   Put the theme's own padding back, leaving the top bar (which sets its own) alone. */
-.gradio-container .block:not(.gradio-accordion, .token-counter, #quicksettings *){ padding: var(--block-padding) !important; }
+   blocks transparent. Gradio 6 gives every block a background, so text sat on the border.
+   4px 8px is the largest value that adds no extra label wrapping: measured on the hires-fix
+   box (open), 0 = 329px, 4x8 = 366px, 6x12 = 421px, 10x12 = 453px, and 12px sides wrap
+   "Resize width to" and "Hires Distilled CFG Scale" onto extra lines. Top bar sets its own. */
+.gradio-container .block:not(.gradio-accordion, .token-counter, #quicksettings *){ padding: 4px 8px !important; }
