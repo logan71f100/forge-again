@@ -2005,12 +2005,19 @@ span[data-testid="block-info"]{
 #quicksettings.fh-restoring .fh-tune{ visibility: visible; }
 .fh-sr{ position: absolute !important; width: 1px !important; min-width: 1px !important; height: 1px; overflow: hidden !important; clip-path: inset(50%); }
 
-/* A multi-select's x and arrow would otherwise ride the last row of chips and sit low in the field. */
-#quicksettings .fh-pop .gradio-dropdown .wrap-inner{ padding-right: 58px !important; }
-#quicksettings .fh-pop .gradio-dropdown :is(.token-remove.remove-all, .icon-wrap){ position: absolute; top: 50%; transform: translateY(-50%); }
-#quicksettings .fh-pop .gradio-dropdown .icon-wrap{ right: 8px; }
-#quicksettings .fh-pop .gradio-dropdown .token-remove.remove-all{ right: 27px; }
+/* A multi-select's x and arrow would otherwise ride the last row of chips and sit low in the field.
+   The icons need !important: gradio writes their right offset inline. */
+#quicksettings .fh-pop .gradio-dropdown .wrap-inner{ position: relative; padding-right: 52px !important; }
+#quicksettings .fh-pop .gradio-dropdown .icon-wrap,
+#quicksettings .fh-pop .gradio-dropdown .token-remove.remove-all{ position: absolute; top: 50%; transform: translateY(-50%); margin: 0 !important; }
+#quicksettings .fh-pop .gradio-dropdown .icon-wrap{ right: 12px !important; }
+#quicksettings .fh-pop .gradio-dropdown .token-remove.remove-all{ right: 30px !important; }
 
 @media (max-width: 700px){
     #quicksettings > .fh-mode, #quicksettings > .fh-model, #quicksettings > .fh-wrap{ flex: 1 1 100% !important; max-width: none; }
 }
+
+/* style.css line 13 zeroes .block.padded padding, which was invisible while gradio 4 painted
+   blocks transparent. Gradio 6 gives every block a background, so text sits on the border.
+   Put the theme's own padding back, leaving the top bar (which sets its own) alone. */
+.gradio-container .block:not(.gradio-accordion, .token-counter, #quicksettings *){ padding: var(--block-padding) !important; }
