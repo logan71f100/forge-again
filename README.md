@@ -3,7 +3,7 @@
 [![Release](https://img.shields.io/github/v/release/logan71f100/forge-again)](https://github.com/logan71f100/forge-again/releases/latest)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE.txt)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)
-![Gradio 6.20](https://img.shields.io/badge/gradio-6.20-blue.svg)
+![Gradio 6.34](https://img.shields.io/badge/gradio-6.34-blue.svg)
 
 A modernized fork of [Stable Diffusion WebUI Forge](https://github.com/lllyasviel/stable-diffusion-webui-forge), ported to the current Python/Gradio/HF ecosystem and packaged to be deployable from a single script. Like the original Forge, this project targets **lower-end, VRAM-constrained hardware**: memory management is tuned so that big models (including Flux) run well on consumer cards — quantized GGUF checkpoints, automatic CPU-swap for weights that don't fit, hardware-aware low-bits storage, and a per-run inference reserve that adapts to your card and resolution instead of assuming a datacenter GPU.
 
@@ -25,7 +25,7 @@ Everything upstream Forge / A1111 does — txt2img, img2img, inpainting/outpaint
 ## What's different from upstream Forge
 
 - **Gradio 6** (upstream: 4.40) — the whole UI ported: static-file routes, event semantics, mount-on-demand DOM, component strictness, theming. Includes a compatibility layer (`modules/gradio_extensions.py`) restoring gradio-4 tolerances that extensions rely on.
-- **Modern stack**: Python 3.12, torch 2.13 (cu126), transformers 5, numpy 2, Pillow 12, diffusers 0.39.
+- **Modern stack**: Python 3.12, torch 2.13 (cu126), transformers 5, numpy 2, Pillow 12, diffusers 0.43.
 - **Self-bootstrapping**: `start.bat` downloads a portable Python, builds the venv, installs everything, and launches — a fresh clone needs no system Python and no manual setup. Re-runs are idempotent.
 - **Per-mode UI system** (`sd` / `xl` / `flux`): one click switches checkpoint, VAE/text-encoder modules, UI defaults, and prompt presets — **in place, without restarting** the server.
 - **Lazy-built tabs** for faster startup and lighter pages.
