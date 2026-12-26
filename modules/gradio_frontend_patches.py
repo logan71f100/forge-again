@@ -4,7 +4,7 @@ gradio ships its UI as minified JS under gradio/templates/frontend/assets.
 One hot path in it makes every click on a large app slow, and there is no
 Python-side switch for it, so the bundle is patched on disk at launch:
 
-  * `u(root, id)` -- the component-tree lookup. It is a recursive
+  * `Z(root, id)` -- the component-tree lookup (core bundle). It is a recursive
     depth-first search over the WHOLE tree, and `update_loading_stati_state`
     calls it once per component that has ever carried a loading status, on
     EVERY event dispatch. With 1,800+ components (txt2img + img2img +
@@ -66,25 +66,25 @@ MARKER = "/*forge-patched:tree-lookup*/"
 TREE_LOOKUP_PATCH = [
     (
         "memoised component-tree lookup",
-        "function u(s,t){if(s.id===t)return s;if(s.children)for(const i of s.children){const e=u(i,t);if(e)return e}return null}",
+        "function Z(e,t){if(e.id===t)return e;if(e.children)for(let n of e.children){let e=Z(n,t);if(e)return e}return null}",
         MARKER
         + "var __uCache=new WeakMap();"
         + "function __uIndex(s){const m=new Map();(function w(n){m.set(n.id,n);if(n.children)for(const c of n.children)w(c)})(s);__uCache.set(s,m);return m}"
-        + "function u(s,t){let m=__uCache.get(s);if(!m)m=__uIndex(s);let r=m.get(t);if(r===undefined){m=__uIndex(s);r=m.get(t)}return r||null}",
+        + "function Z(s,t){let m=__uCache.get(s);if(!m)m=__uIndex(s);let r=m.get(t);if(r===undefined){m=__uIndex(s);r=m.get(t)}return r||null}",
         1,
     ),
     (
         # gr.render swaps a subtree under the SAME root object
         "cache reset on rerender",
-        "o.children=n.children}",
-        "o.children=n.children;__uCache=new WeakMap()}",
+        "a.children=i.children,this.#f(i)}",
+        "a.children=i.children,__uCache=new WeakMap(),this.#f(i)}",
         1,
     ),
     (
-        # reload() rebuilds root.children in place (two class variants)
+        # the constructor and reload() fill root.children in place
         "cache reset on reload",
-        "this.root.children=this.#i.children.map(",
-        "__uCache=new WeakMap(),this.root.children=this.#i.children.map(",
+        "this.root.children=this.#t.children.map(",
+        "__uCache=new WeakMap(),this.root.children=this.#t.children.map(",
         2,
     ),
 ]
@@ -95,13 +95,13 @@ RECONNECT_MARKER = "/*forge-patched:reconnect*/"
 RECONNECT_PATCH = [
     (
         "reload only when the server really restarted",
-        'w=setInterval(async()=>{try{const s=await e.app.reconnect();(s==="connected"||s==="changed")&&(clearInterval(w),w=null,window.location.reload())}catch(s){console.debug(s)}},2e3)',
-        'w=setInterval(async()=>{try{const s=await e.app.reconnect();' + RECONNECT_MARKER
-        + 's==="connected"&&Date.now()-(window.__forgeSoftReconnect||0)>6e4'
-        + '?(clearInterval(w),w=null,window.__forgeSoftReconnect=Date.now(),b.connection_lost=!1,'
-        + 'j(h,l(h).filter(x=>x.title!=="Connection Lost"),!0),'
+        'D=setInterval(async()=>{try{let e=await r.app.reconnect();(e===`connected`||e===`changed`)&&(clearInterval(D),D=null,window.location.reload())}catch(e){console.debug(e)}},2e3)',
+        'D=setInterval(async()=>{try{let e=await r.app.reconnect();' + RECONNECT_MARKER
+        + 'e===`connected`&&Date.now()-(window.__forgeSoftReconnect||0)>6e4'
+        + '?(clearInterval(D),D=null,window.__forgeSoftReconnect=Date.now(),R.connection_lost=!1,'
+        + 'M(w,T(w).filter(e=>e.title!==`Connection Lost`),!0),'
         + 'console.log("[forge] event stream recovered on the same server -- page kept"))'
-        + ':(s==="connected"||s==="changed")&&(clearInterval(w),w=null,window.location.reload())}catch(s){console.debug(s)}},2e3)',
+        + ':(e===`connected`||e===`changed`)&&(clearInterval(D),D=null,window.location.reload())}catch(e){console.debug(e)}},2e3)',
         1,
     ),
 ]
@@ -111,15 +111,15 @@ STREAM_MARKER = "/*forge-patched:stream-reopen*/"
 STREAM_PATCH = [
     (
         "mark a broken event stream closed so the next event reopens it",
-        'a.onerror=async function(u){console.error(u),await Promise.all(Object.keys(e).map(l=>e[l]({msg:"broken_connection",message:ke})))}',
-        'a.onerror=async function(u){' + STREAM_MARKER + 'console.error(u),r.open=!1,await Promise.all(Object.keys(e).map(l=>e[l]({msg:"broken_connection",message:ke})))}',
+        's.onerror=async function(t){console.error(t),await Promise.all(Object.keys(e).map(t=>e[t]({msg:`broken_connection`,message:Ee})))}',
+        's.onerror=async function(t){' + STREAM_MARKER + 'console.error(t),r.open=!1,await Promise.all(Object.keys(e).map(t=>e[t]({msg:`broken_connection`,message:Ee})))}',
         1,
     ),
 ]
 
 # (bundle glob, marker, patches, message once patched)
 PATCH_SETS = [
-    ("index-*.js", MARKER, TREE_LOOKUP_PATCH, "component-tree lookup memoised"),
+    ("core-*.js", MARKER, TREE_LOOKUP_PATCH, "component-tree lookup memoised"),
     ("index-*.js", STREAM_MARKER, STREAM_PATCH, "a broken event stream is reopened instead of wedging later events"),
     ("Blocks-*.js", RECONNECT_MARKER, RECONNECT_PATCH, "no page reload when a broken stream reconnects to the same server"),
 ]
