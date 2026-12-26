@@ -1,6 +1,6 @@
-/* temporary fix to load default gradio font in frontend instead of backend */
-
-@import url('webui-assets/css/sourcesanspro.css');
+/* The font import that used to be here pointed into the webui-assets repo, which is
+   not part of this install, so every page load just logged a 404. Text falls back to
+   gradio's own font stack. */
 
 /* general gradio fixes */
 
@@ -1818,3 +1818,208 @@ span[data-testid="block-info"]{
     font-weight: normal;
     text-align: left;
 }
+
+/* ================= top bar (main_entry.make_checkpoint_manager_ui) =================
+   Gradio labels stay in the page as saved profiles know them; the bar shows its own. */
+#quicksettings{
+    --fh-panel: #fff; --fh-field: #f3f4f6; --fh-line: #d5d9e0; --fh-text: #1b2230;
+    --fh-dim: #5b6475; --fh-accent: #2563c9; --fh-warn: #a33b12;
+    --slider-color: var(--fh-accent);
+    gap: 10px;
+    align-items: stretch;
+    overflow: visible !important;
+    color: var(--fh-text);
+}
+.dark #quicksettings{
+    --fh-panel: #191f29; --fh-field: #232b37; --fh-line: #343e4d; --fh-text: #e8ecf2;
+    --fh-dim: #9ba6b7; --fh-accent: #3b78dc; --fh-warn: #ffab7d;
+}
+#quicksettings > .fh-mode, #quicksettings > .fh-wrap{
+    flex: 0 0 auto !important;
+    width: auto !important;
+    position: relative;
+    overflow: visible !important;
+}
+#quicksettings .form, #quicksettings .fh-pop .block{ background: none; border: 0; box-shadow: none; }
+
+/* segmented buttons: the model type, and the radios inside the panels */
+#quicksettings fieldset{ padding: 0 !important; background: none; border: 0; }
+#quicksettings fieldset > .wrap:has(label){
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 0;
+    height: 100%;
+    padding: 3px;
+    background: var(--fh-field);
+    border: 1px solid var(--fh-line);
+    border-radius: 8px;
+}
+#quicksettings fieldset label{
+    position: relative;
+    flex: 1;
+    display: grid;
+    place-items: center;
+    padding: 5px 16px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--fh-dim);
+    background: none;
+    border: 0;
+    border-radius: 6px !important;
+    box-shadow: none;
+}
+#quicksettings fieldset label input{ position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+#quicksettings fieldset label span{ margin: 0; }
+#quicksettings fieldset label:has(:checked){ background: var(--fh-accent); color: #fff; }
+#quicksettings fieldset label:has(:focus-visible){ outline: 2px solid var(--fh-accent); outline-offset: 2px; }
+#quicksettings .fh-mode > *, #forge_ui_preset{ height: 100%; min-height: 60px; }
+#forge_ui_preset > [data-testid="block-info"]{ display: none; }
+#forge_ui_preset label span{ font-size: 0; }
+#forge_ui_preset label span::after{ font-size: 14px; }
+#forge_ui_preset label:has(input[value="sd"]) span::after{ content: "SD 1.5"; }
+#forge_ui_preset label:has(input[value="xl"]) span::after{ content: "SDXL"; }
+#forge_ui_preset label:has(input[value="flux"]) span::after{ content: "Flux"; }
+
+/* boxes: model picker, panel buttons, plain button */
+#quicksettings > .fh-model, #quicksettings .fh-open, #quicksettings > .fh-tool{
+    min-height: 60px;
+    background: var(--fh-panel);
+    border: 1px solid var(--fh-line);
+    border-radius: 8px;
+    box-shadow: none;
+    color: var(--fh-text);
+    font-size: 14px;
+    line-height: 1.45;
+}
+#quicksettings > .fh-model:hover, #quicksettings > .fh-model:focus-within,
+#quicksettings .fh-open:hover, #quicksettings .fh-shown .fh-open, #quicksettings > .fh-tool:hover{ border-color: var(--fh-accent); }
+#quicksettings > .fh-model{
+    flex: 1 1 280px !important;
+    max-width: 560px;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 4px;
+    padding: 0 8px 0 12px;
+}
+#quicksettings .fh-model > .form, #quicksettings .fh-model .model_selection{
+    flex: 1 1 auto !important;
+    width: 100%;
+    min-width: 0 !important;
+    padding: 0 !important;
+}
+#quicksettings .fh-model .model_selection *{ background-color: transparent; border-color: transparent; box-shadow: none; }
+#quicksettings .fh-model .wrap-inner{ padding: 0 !important; }
+#quicksettings .fh-model input{ margin: 0 !important; padding: 0; font-weight: 600; color: var(--fh-text); text-overflow: ellipsis; }
+#quicksettings .fh-model .icon-wrap{ margin: 0 !important; }
+#quicksettings .fh-model [data-testid="block-info"]{ margin: 0 !important; padding: 0 !important; font-size: 0; line-height: 1.45; }
+#quicksettings .fh-model [data-testid="block-info"]::after{ content: "Model"; font-size: 12px; font-weight: 400; color: var(--fh-dim); }
+/* gradio gives tool buttons align-self: flex-end, which drops the rescan icon below the model name */
+#quicksettings .fh-model button.tool{ flex: 0 0 32px; min-width: 32px; height: 32px; padding: 0; align-self: center; background: var(--fh-field); border: 1px solid var(--fh-line); border-radius: 6px; }
+
+#quicksettings .fh-wrap .block:has(> .html-container), #quicksettings .fh-wrap .html-container{ padding: 0 !important; }
+#quicksettings .fh-open{
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-width: 165px;
+    padding: 6px 12px;
+    font-weight: 400;
+    text-align: left;
+    cursor: pointer;
+}
+#quicksettings .fh-open:has(.fh-meter){ min-width: 215px; }
+#quicksettings .fh-open > span{ flex: 1; }
+#quicksettings .fh-open small{ display: block; font-size: 12px; font-weight: 400; color: var(--fh-dim); }
+#quicksettings .fh-open b{ display: block; font-size: 14px; font-weight: 600; white-space: nowrap; }
+#quicksettings .fh-open::after{
+    content: "";
+    width: 7px;
+    height: 7px;
+    border: solid var(--fh-dim);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+#quicksettings .fh-open:focus-visible, #quicksettings > .fh-tool:focus-visible{ outline: 2px solid var(--fh-accent); outline-offset: 2px; }
+.fh-meter{ display: block; height: 4px; margin-top: 4px; border-radius: 2px; background: var(--fh-line); overflow: hidden; }
+.fh-meter i{ display: block; height: 100%; background: var(--fh-accent); }
+#quicksettings > .fh-tool{ flex: 0 0 auto !important; width: auto; min-width: 165px !important; padding: 6px 16px; font-weight: 600; }
+
+/* closed = visibility, not display: the assistant reads and restores what is inside */
+#quicksettings .fh-pop{
+    position: absolute;
+    z-index: 500; /* above the prompt's token counters */
+    top: calc(100% + 6px);
+    left: 0;
+    width: 100% !important;
+    max-height: 1px;
+    overflow: hidden !important;
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding: 14px;
+    background: var(--fh-panel);
+    border: 1px solid var(--fh-line);
+    border-radius: 10px;
+    box-shadow: 0 12px 32px #0005;
+    visibility: hidden;
+}
+#quicksettings .fh-shown .fh-pop{
+    visibility: visible;
+    width: min(400px, calc(100vw - 24px)) !important;
+    max-height: calc(100vh - 140px);
+    overflow: auto !important;
+}
+#quicksettings.fh-restoring .fh-wrap:not(.fh-shown) .fh-pop{ visibility: visible; opacity: 0; pointer-events: none; }
+#quicksettings .fh-pop > *{ flex: 0 0 auto !important; width: 100%; }
+#quicksettings .fh-pop .block{ padding: 0 !important; overflow: visible !important; }
+#quicksettings .fh-pop [data-testid="block-info"]{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#quicksettings .fh-pop > .fh-head:not(:first-child){ margin-top: 6px; padding-top: 12px !important; border-top: 1px solid var(--fh-line) !important; border-radius: 0; }
+#quicksettings .fh-head b{ font-size: 14px; font-weight: 600; color: var(--fh-text); }
+#quicksettings .fh-head p, #quicksettings .fh-note p{ margin: 2px 0; font-size: 12.5px; color: var(--fh-dim); }
+#quicksettings .fh-head table{ width: 100%; margin: 6px 0; font-size: 13px; text-align: left; border-collapse: collapse; }
+#quicksettings .fh-head table *{ padding: 0; border: 0; background: none; }
+#quicksettings .fh-head th{ font-weight: 600; color: var(--fh-dim); }
+#quicksettings #fh_mem_low{ color: var(--fh-warn); }
+
+/* fields inside the panels */
+#quicksettings .fh-pop .gradio-dropdown .wrap:has(.wrap-inner){ background: var(--fh-field); border: 1px solid var(--fh-line); border-radius: 6px; box-shadow: none; }
+#quicksettings .fh-pop .gradio-slider .wrap:has(.head){ display: flex; flex-direction: row-reverse; align-items: center; gap: 10px; }
+#quicksettings .fh-pop .gradio-slider .head{ margin: 0; width: auto; }
+#quicksettings .fh-pop .gradio-slider .slider_input_container{ flex: 1; }
+#quicksettings .fh-pop .gradio-slider :is(.min_value, .max_value){ display: none; }
+#quicksettings .fh-pop .gradio-slider input[type=range]{ accent-color: var(--fh-accent); }
+#quicksettings .fh-pop .tab-like-container{ background: var(--fh-field); border-color: var(--fh-line); }
+
+#quicksettings .fh-gpu, #quicksettings .fh-flux, #quicksettings .fh-sd{ display: none; }
+#quicksettings:has(input[value="xl"]:checked) .fh-gpu,
+#quicksettings:has(input[value="flux"]:checked) .fh-gpu,
+#quicksettings:has(input[value="flux"]:checked) .fh-flux,
+#quicksettings:has(input[value="sd"]:checked) .fh-sd{ display: block; }
+
+#quicksettings .fh-tune-toggle{ padding: 0; background: none; border: 0; font-size: 14px; font-weight: 400; color: var(--fh-text); cursor: pointer; }
+#quicksettings .fh-tune-toggle::before{ content: "\25B8\00A0"; }
+#quicksettings .fh-tune-toggle[aria-expanded=true]::before{ content: "\25BE\00A0"; }
+#quicksettings.fh-boost-off .fh-tune-row{ display: none; }
+#quicksettings .fh-tune{ height: 0; gap: 6px; overflow: hidden !important; visibility: hidden; }
+#quicksettings.fh-tuning:not(.fh-boost-off) .fh-shown .fh-tune{ height: auto; visibility: visible; }
+#quicksettings.fh-restoring .fh-tune{ visibility: visible; }
+.fh-sr{ position: absolute !important; width: 1px !important; min-width: 1px !important; height: 1px; overflow: hidden !important; clip-path: inset(50%); }
+
+/* A multi-select's x and arrow would otherwise ride the last row of chips and sit low in the field.
+   The icons need !important: gradio writes their right offset inline. */
+#quicksettings .fh-pop .gradio-dropdown .wrap-inner{ position: relative; padding-right: 52px !important; }
+#quicksettings .fh-pop .gradio-dropdown .icon-wrap,
+#quicksettings .fh-pop .gradio-dropdown .token-remove.remove-all{ position: absolute; top: 50%; transform: translateY(-50%); margin: 0 !important; }
+#quicksettings .fh-pop .gradio-dropdown .icon-wrap{ right: 12px !important; }
+#quicksettings .fh-pop .gradio-dropdown .token-remove.remove-all{ right: 30px !important; }
+
+@media (max-width: 700px){
+    #quicksettings > .fh-mode, #quicksettings > .fh-model, #quicksettings > .fh-wrap{ flex: 1 1 100% !important; max-width: none; }
+}
+
+/* style.css line 13 zeroes .block.padded padding, which was invisible while gradio 4 painted
+   blocks transparent. Gradio 6 gives every block a background, so text sat on the border.
+   4px 8px is the largest value that adds no extra label wrapping: measured on the hires-fix
+   box (open), 0 = 329px, 4x8 = 366px, 6x12 = 421px, 10x12 = 453px, and 12px sides wrap
+   "Resize width to" and "Hires Distilled CFG Scale" onto extra lines. Top bar sets its own. */
+.gradio-container .block:not(.gradio-accordion, .token-counter, #quicksettings *){ padding: 4px 8px !important; }

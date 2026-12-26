@@ -200,8 +200,8 @@ def calc_cond_uncond_batch(model, cond, uncond, x_in, timestep, model_options):
                 print(f"[Low GPU VRAM Warning] Your current GPU free memory is {free_memory_mb:.2f} MB for this diffusion iteration.")
                 print(f"[Low GPU VRAM Warning] This number is lower than the safe value of {safe_memory_mb:.2f} MB.")
                 print(f"[Low GPU VRAM Warning] If you continue, you may cause NVIDIA GPU performance degradation for this diffusion process, and the speed may be extremely slow (about 10x slower).")
-                print(f"[Low GPU VRAM Warning] To solve the problem, you can set the 'GPU Weights' (on the top of page) to a lower value.")
-                print(f"[Low GPU VRAM Warning] If you cannot find 'GPU Weights', you can click the 'all' option in the 'UI' area on the left-top corner of the webpage.")
+                print(f"[Low GPU VRAM Warning] To solve the problem, you can lower 'GPU memory for the model' (was GPU Weights) under 'Speed and memory' at the top of the page.")
+                print(f"[Low GPU VRAM Warning] The slider is there in SDXL and Flux mode.")
                 print(f"[Low GPU VRAM Warning] If you want to take the risk of NVIDIA GPU fallback and test the 10x slower speed, you can (but are highly not recommended to) add '--disable-gpu-warning' to CMD flags to remove this warning.")
                 print(f"----------------------\n\n")
 

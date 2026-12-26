@@ -248,14 +248,13 @@
    dropdown + save button stacked underneath */
 #fai-session-tools {
     display: flex;
-    flex-direction: column;
-    gap: 3px;
-    align-self: center;
-    flex: none;
-    margin: 4px 8px;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    flex: 1 0 100% !important;
 }
 
 #fai-restore-session {
+    flex: 1;
     padding: 3px 12px;
     background: #32323e;
     color: #ddd;
@@ -278,7 +277,7 @@
 #fai-profile-select {
     flex: 1;
     min-width: 0;
-    max-width: 140px;
+    width: 180px;
     background: #1c1c24;
     color: #ccc;
     border: 1px solid #4a4a5a;
@@ -288,7 +287,7 @@
     cursor: pointer;
 }
 
-#fai-profile-save {
+#fai-profile-save, #fai-profile-delete, #fai-clear-session {
     flex: none;
     padding: 2px 8px;
     background: #32323e;
@@ -299,6 +298,6 @@
     cursor: pointer;
 }
 
-#fai-profile-save:hover {
+#fai-profile-save:hover, #fai-profile-delete:hover, #fai-clear-session:hover {
     background: #3e3e4c;
 }

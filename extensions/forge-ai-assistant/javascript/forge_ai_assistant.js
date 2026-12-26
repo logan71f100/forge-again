@@ -140,7 +140,7 @@
     let scanIncludeHidden = false;
 
     function scannable(el) {
-        if (!el || el.closest('#fai-panel') || el.closest('.fai-profile-row')) return false;
+        if (!el || el.closest('#fai-panel') || el.closest('.fai-profile-row, .fh-derived')) return false;
         if (scanIncludeHidden) return true;
         if (visible(el)) return true;
         let n = el.parentElement;
@@ -195,11 +195,32 @@
 
     // Bring a control on-screen: expand its collapsed accordion and select its
     // sub-tab. Needed for dropdowns, whose option lists only render when shown.
+    // Accordions a restore had to open in order to reach a control. The user's layout
+    // should come back looking exactly as it was, only with new values in it, so these
+    // are closed again when the pass ends.
+    const openedForRestore = [];
+
+    function closeWhatRestoreOpened() {
+        while (openedForRestore.length) {
+            const acc = openedForRestore.pop();
+            const head = acc.querySelector('.label-wrap');
+            if (!head || !document.contains(acc)) continue;
+            // click only while it is still open, so a box the user (or a later step)
+            // closed in the meantime is never re-opened by us
+            const body = [...acc.children].find(c => c !== head);
+            if (body && body.getBoundingClientRect().height > 8) head.click();
+        }
+    }
+
     async function revealControl(el) {
         const acc = el.closest('.gradio-accordion');
         if (acc && !visible(el)) {
             const head = acc.querySelector('.label-wrap');
-            if (head && !visible(el)) { head.click(); await sleep(300); }
+            if (head && !visible(el)) {
+                head.click();
+                await sleep(300);
+                if (!openedForRestore.includes(acc)) openedForRestore.push(acc);
+            }
         }
         if (!visible(el)) {
             const info = tabInfoFor(el);
@@ -2380,7 +2401,37 @@
         return false;
     }
 
+    // The speed boost used to be an accordion on each tab and is now one control
+    // in the top bar: move values saved back then to where it lives today.
+    function moveSpeedBoostToBar(snaps, activeTab) {
+        const tabs = Object.keys(snaps || {}).filter(t => t !== '__quicksettings');
+        tabs.sort((a, b) => (b === activeTab) - (a === activeTab));
+        for (const tab of tabs) {
+            for (const key of Object.keys(snaps[tab] || {})) {
+                if (!key.startsWith('First Block Cache')) continue;
+                const last = key.replace(/\s#\d+$/, '').split(' > ').pop();
+                const label = last.startsWith('First Block Cache') ? 'First Block Cache' : last;
+                const qs = snaps['__quicksettings'] = snaps['__quicksettings'] || {};
+                if (!(label in qs)) qs[label] = snaps[tab][key];
+                delete snaps[tab][key];
+            }
+        }
+    }
+
     async function applyUiSnapshots(snaps, activeTab) {
+        moveSpeedBoostToBar(snaps, activeTab);
+        // closed top-bar panels cannot take focus, which their dropdowns need
+        const qs = gradioApp().querySelector('#quicksettings');
+        qs?.classList.add('fh-restoring');
+        try {
+            return await applySnapshotValues(snaps, activeTab);
+        } finally {
+            qs?.classList.remove('fh-restoring');
+            closeWhatRestoreOpened();
+        }
+    }
+
+    async function applySnapshotValues(snaps, activeTab) {
         let applied = 0, failed = 0, repaired = 0;
         const unmatched = [];
         // label -> value for everything we actually wrote, per tab; the verify
@@ -2733,7 +2784,7 @@
         try {
             const root = gradioApp();
             if (root.querySelector('#fai-session-tools')) return;
-            const anchor = root.querySelector('#forge_ui_preset') || root.querySelector('#quicksettings');
+            const anchor = root.querySelector('#quicksettings');
             if (!anchor) return;
 
             const wrap = document.createElement('div');
@@ -2780,9 +2831,24 @@
             saveBtn.id = 'fai-profile-save';
             saveBtn.textContent = '💾';
             saveBtn.title = 'Save the current settings & prompts (all tabs visited this session) as a named profile';
-            row.append(sel, saveBtn, clr);
-            wrap.append(b, row);
-            anchor.insertAdjacentElement('afterend', wrap);
+            const delBtn = document.createElement('button');
+            delBtn.id = 'fai-profile-delete';
+            delBtn.textContent = 'Delete';
+            delBtn.title = 'Delete a saved profile: click, then pick the one to delete';
+            const deleting = on => {
+                delBtn.setAttribute('aria-pressed', String(on));
+                delBtn.textContent = on ? 'Cancel' : 'Delete';
+                if (sel.options[0] && sel.options.length > 1) {
+                    sel.options[0].textContent = on ? '— pick one to delete —' : '— apply a profile —';
+                }
+            };
+            delBtn.onclick = () => deleting(delBtn.getAttribute('aria-pressed') !== 'true');
+            const sessionRow = document.createElement('div');
+            sessionRow.className = 'fai-profile-row';
+            sessionRow.append(b, clr);
+            row.append(sel, saveBtn, delBtn);
+            wrap.append(sessionRow, row);
+            anchor.appendChild(wrap);
 
             refreshProfileList(sel);
 
@@ -2809,6 +2875,17 @@
                 const name = sel.value;
                 sel.value = '';
                 if (!name) return;
+                if (delBtn.getAttribute('aria-pressed') === 'true') {
+                    deleting(false);
+                    if (!confirm('Delete the profile "' + name + '"?\n\nThis cannot be undone.')) return;
+                    try {
+                        const r = await apiJSON('/forge-ai/profiles/delete', { name: name }, 30000);
+                        sysMsg(r && r.ok ? 'Profile "' + name + '" deleted.'
+                            : 'Profile delete failed: ' + ((r && r.error) || 'unknown error'));
+                        refreshProfileList(sel);
+                    } catch (e) { sysMsg('Profile delete failed: ' + e.message); }
+                    return;
+                }
                 try {
                     const r = await apiJSON('/forge-ai/profiles/get?name=' + encodeURIComponent(name), undefined, 60000);
                     if (!r || !r.ok || !r.state || !r.state.uiSnapshots) {

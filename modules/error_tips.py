@@ -49,8 +49,8 @@ def _matmul_tip(m: re.Match) -> str:
 
 
 def _oom_tip(m: re.Match) -> str:
-    return ("The GPU ran out of memory. Lower the 'GPU Weights (MB)' slider at the top, reduce the "
-            "image resolution or batch size, or switch 'Diffusion in Low Bits' to a smaller dtype.")
+    return ("The GPU ran out of memory. Under 'Speed and memory' at the top, lower 'GPU memory for the "
+            "model' (was GPU Weights) or pick a lower 'Model precision'. Or reduce the image resolution or batch size.")
 
 
 def _device_tip(m: re.Match) -> str:
