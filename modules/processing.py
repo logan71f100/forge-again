@@ -5,6 +5,7 @@ import math
 import os
 import sys
 import hashlib
+from collections import deque
 from dataclasses import dataclass, field
 
 import torch
@@ -814,6 +815,10 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
 
 need_global_unload = False
 
+# newest first; shown under "Speed and memory" in the top bar
+recent_runs = deque(maxlen=5)
+
+
 def estimate_run_inference_memory(p: StableDiffusionProcessing) -> int:
     """Working-memory (MB) this run will need for activations, per its ACTUAL
     resolution/batch/architecture. The GPU Weights slider is a fixed reserve
@@ -1020,6 +1025,13 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
             floor_mb = memory_management.minimum_inference_memory() / (1024 * 1024)
             print(f'[Memory] Run peak VRAM: {peak_mb:.0f} MB of {total_mb:.0f} MB '
                   f'(inference reserve was {floor_mb:.0f} MB; unused headroom {max(total_mb - peak_mb, 0):.0f} MB).')
+            width, height = p.width, p.height
+            if getattr(p, 'enable_hr', False):
+                width, height = p.hr_upscale_to_x or width, p.hr_upscale_to_y or height
+            recent_runs.appendleft(dict(
+                size=f'{width} x {height}' + (f', batch of {p.batch_size}' if p.batch_size > 1 else ''),
+                kept=floor_mb, setting=user_mb, raised=est_mb > user_mb, peak=peak_mb, total=total_mb,
+            ))
 
     finally:
         # restore original options

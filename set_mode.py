@@ -25,12 +25,6 @@ REPLACER = {
 }
 COMMON = {"REPLACER_DEF_MASK_EXPAND": 15, "REPLACER_DEF_BOX_THRESHOLD": 0.35, "REPLACER_DEF_FILL": "original"}
 
-# First Block Cache defaults for modes where MODELS[mode]["fbc"] is on. The
-# title must match the extension's InputAccordion label exactly: ui-config keys
-# the accordion by it (extensions-builtin/sd_forge_first_block_cache).
-FBC_TITLE = "First Block Cache (faster sampling: SD, SDXL, Flux, Chroma)"
-FBC_DEFAULTS = {"threshold": 0.12, "start": 0.15}
-
 # Replacer quick-chip examples (newline-separated; clicking a chip REPLACES the field) -- per mode
 EXAMPLES = {
     "sd": {
@@ -270,17 +264,6 @@ def write_mode_files(mode, here=None):
         # upscaler at low denoise keeps the composition and just adds detail.
         u["txt2img/Denoising strength/value"] = m["hires_denoise"]
         u["txt2img/Upscaler/value"] = _hires_upscaler()
-        # First Block Cache: on by default where it has been verified on the
-        # reference card (Flux/Chroma, Euler and Heun), off elsewhere. The
-        # extension's own default is off, and ui-config records whatever value
-        # a control was first built with -- so without writing it here a code
-        # default would never reach an existing install. main_entry pushes the
-        # same flag live on a mode switch and on page load.
-        for tab in ("txt2img", "img2img"):
-            base = f"customscript/forge_first_block_cache.py/{tab}"
-            u[f"{base}/{FBC_TITLE}/value"] = m["fbc"]
-            u[f"{base}/Residual difference threshold/value"] = FBC_DEFAULTS["threshold"]
-            u[f"{base}/Start (fraction of the run)/value"] = FBC_DEFAULTS["start"]
         u = {k: v for k, v in u.items() if not k.startswith("Replacer/")}
         json.dump(u, open(up, "w", encoding="utf-8"), indent=4)
 

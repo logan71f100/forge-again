@@ -161,9 +161,9 @@ installer cannot be exercised from a static session:
 2. **pytorch_lightning 1.9.4 -> 2.6.6** (or replace with a stub in
    `modules/safe.py`, it is only an unpickle target), which lifts the
    `setuptools<81` cap. 2.6.2/2.6.3 were compromised on PyPI; use 2.6.6.
-3. **pydantic 2.13.x -> fastapi 0.141 -> gradio 6.28** (6.21-6.28 is UI
+3. **pydantic 2.13.x -> fastapi 0.141 -> gradio 6.34** (gradio is done; 6.21+ is UI
    churn, test Gallery/ImageEditor; no gradio CVE is fixed above 6.20).
-4. **transformers 5.17 + diffusers 0.40** (weekly minors keep shipping breaks;
+4. **transformers 5.27 + diffusers 0.43** (done; weekly minors keep shipping breaks;
    test CLIP/T5 loading).
 5. **torch 2.14 / torchvision 0.29**: cu126 is "legacy" in 2.14 and removed in
    2.15. The next index is **cu130** (driver >= 580), which keeps Turing and
