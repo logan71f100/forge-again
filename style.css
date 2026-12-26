@@ -1,6 +1,6 @@
-/* temporary fix to load default gradio font in frontend instead of backend */
-
-@import url('webui-assets/css/sourcesanspro.css');
+/* The font import that used to be here pointed into the webui-assets repo, which is
+   not part of this install, so every page load just logged a 404. Text falls back to
+   gradio's own font stack. */
 
 /* general gradio fixes */
 
