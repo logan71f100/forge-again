@@ -425,6 +425,11 @@ SESSION_UI_CONFIG = {
     "txt2img/Styles/value": [],
     "txt2img/Hires. fix/value": "Follow txt2img",
     "txt2img/Prompt/value": "",
+    # set_mode-owned controls: ui-config holds the MODE's default while a fresh
+    # page builds its own (flux page builds CFG=4, ui-config says 1.0), so a
+    # user value equal to the recorded default must still be kept.
+    "txt2img/CFG Scale/value": 1.0,
+    "txt2img/Denoising strength/value": 0.3,
 }
 
 SESSION_SNAPSHOT = {
@@ -446,6 +451,11 @@ SESSION_SNAPSHOT = {
         "ControlNet Unit 1 > (start)": "7",              # SAME decoration, but the prefix names it
         "Prompt": "a cat",                               # CHANGED
         "Height": "1000",                                # no record, not a default we can name
+        "CFG Scale": "1",                                # KEPT: equals the ui-config record, but
+                                                         # that record is set_mode's (flux) while a
+                                                         # fresh flux page builds CFG=4 -- the user's
+                                                         # real value was pruned and never came back
+        "Hires. fix > Denoising strength": "0.3",        # same trap via the section prefix
         "fill": "original",                              # radio moved OFF its first option
         "__subtab": "Generation",
     },
@@ -456,8 +466,12 @@ SESSION_SNAPSHOT = {
     },
 }
 
-SESSION_EXPECTED = {"Txt2img": {"Prompt", "Height", "fill", "__subtab", "Balanced",
-                                "ControlNet Unit 1 > (start)"}}
+SESSION_EXPECTED = {"Txt2img": {"Prompt", "Height", "CFG Scale", "Sampling steps", "Width",
+                                "fill", "__subtab", "Balanced",
+                                "Hires. fix > Denoising strength",
+                                "ControlNet Unit 1 > (start)"}}  # Sampling steps/Width: the
+                                # mode-owned rule keeps them even when they match the
+                                # recorded value -- it is set_mode's, not the page's default
 
 
 def check_session_pruning() -> None:

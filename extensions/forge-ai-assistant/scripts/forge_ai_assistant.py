@@ -984,6 +984,26 @@ _UI_CONFIG_TAB_ALIAS = {
     "model downloader": "model_downloader",
 }
 
+# Controls set_mode.py writes into ui-config.json whenever the UI mode changes.
+# For these the recorded value is the MODE's, while a fresh page builds the
+# slider's own default, and the two differ (the test harness deliberately seeds
+# that mismatch for the First Block Cache). A user value equal to the mode's
+# recorded default -- chroma at CFG 1, exactly "txt2img/CFG Scale/value" in
+# flux mode -- was therefore pruned as "untouched default" and then came back
+# as neither: not from the fresh build (its own default, e.g. 4), and not from
+# restore, whose entry no longer existed. That is the one loss this subsystem's
+# contract forbids, so mode-owned controls are never pruned. Restoring a value
+# that is already on screen is a no-op; the cost is ~14 entries per tab.
+_MODE_OWNED_TABS = ("txt2img", "img2img")
+_MODE_OWNED_LABELS = {
+    "width", "height", "cfg scale", "distilled cfg scale", "denoising strength",
+    "sampling steps", "sampling method", "schedule type", "upscaler",
+    "masked content", "inpaint area", "mask blur",
+    "only masked padding, pixels",
+    # set_mode.py's FBC_TITLE; its built state and the mode's push deliberately differ
+    "first block cache (faster sampling: sd, sdxl, flux, chroma)",
+}
+
 _ui_config_cache = {"mtime": None, "exact": None, "labels": None, "steps": None,
                     "plain": None, "plain_steps": None}
 
@@ -1274,6 +1294,14 @@ def _prune_default_values(snapshots):
             # nothing useful, and a control genuinely sitting at an empty
             # default would be dropped by the comparison below anyway.
             if str(val).strip() == "":
+                continue
+            # Mode-owned controls are never judged from ui-config defaults
+            # (see _MODE_OWNED_LABELS). The prefixed capture of the same
+            # control ("Hires. fix > Denoising strength") is covered too,
+            # because set_mode rewrites that ui-config key as well.
+            if (tab_token in _MODE_OWNED_TABS
+                    and _norm_label(label).lower() in _MODE_OWNED_LABELS):
+                kept[label] = val
                 continue
             # a section prefix ("Replacer > ...") is often a tab of its own
             tabs = [tab_token]
