@@ -1,4 +1,4 @@
-import json, os, sys
+import json, os, re, sys
 
 # Deployable/isolated: config files live in THIS project dir (not a hardcoded
 # F:\forge); model paths come from MODELS_DIR (env, default the shared models).
@@ -10,11 +10,12 @@ FLUX_MODS = [
     os.path.join(MODELS_DIR, "text_encoder", "clip_l.safetensors"),
     os.path.join(MODELS_DIR, "text_encoder", "t5xxl_fp8_e4m3fn.safetensors"),
 ]
-# model + main-tab (txt2img/img2img) optimized defaults
+# model + main-tab (txt2img/img2img) optimized defaults. "ckpt" is only a preference:
+# pick_checkpoint() falls back to whatever is installed.
 MODELS = {
     "sd":   {"ckpt": "epicrealism_pureEvolutionV5.safetensors",    "mods": [],        "W": 512,  "H": 512,  "cfg": 7.0, "dcfg": 3.5, "denoise": 0.5,  "hires_denoise": 0.4,  "steps": 28, "sampler": "DPM++ 2M",     "scheduler": "Karras", "infmem": 1025, "udtype": "",                      "mask_blur": 4, "inpaint_padding": 64, "fbc": False},
     "xl":   {"ckpt": "epicrealismXL_vxviiCrystalclear.safetensors", "mods": [],        "W": 1024, "H": 1024, "cfg": 6.0, "dcfg": 3.5, "denoise": 0.7,  "hires_denoise": 0.35, "steps": 30, "sampler": "DPM++ 2M SDE", "scheduler": "Karras", "infmem": 1025, "udtype": "",                      "mask_blur": 8, "inpaint_padding": 96, "fbc": False},
-    "flux": {"ckpt": "fluxunchained-fill-full-Q6_K.gguf",           "mods": FLUX_MODS, "W": 1024, "H": 1024, "cfg": 1.0, "dcfg": 3.5, "denoise": 1.0,  "hires_denoise": 0.3,  "steps": 25, "sampler": "Euler",        "scheduler": "Simple", "infmem": 3072, "udtype": "Automatic (fp16 LoRA)", "mask_blur": 8, "inpaint_padding": 96, "fbc": True},
+    "flux": {"ckpt": "",                                            "mods": FLUX_MODS, "W": 1024, "H": 1024, "cfg": 1.0, "dcfg": 3.5, "denoise": 1.0,  "hires_denoise": 0.3,  "steps": 25, "sampler": "Euler",        "scheduler": "Simple", "infmem": 3072, "udtype": "Automatic (fp16 LoRA)", "mask_blur": 8, "inpaint_padding": 96, "fbc": True},
 }
 # Replacer optimized profile (read at UI build by the patched make_advanced_options.py / inpaint.py)
 REPLACER = {
@@ -134,6 +135,57 @@ def _hires_upscaler():
     return "R-ESRGAN 4x+"
 
 
+def _find_checkpoints(folder):
+    """Checkpoints under `folder`, as the relative names Forge's dropdown uses."""
+    found = []
+    for root, dirs, files in os.walk(folder, followlinks=True):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for f in files:
+            path = os.path.join(root, f)
+            if (f.lower().endswith((".ckpt", ".safetensors", ".gguf"))
+                    and not f.lower().endswith((".vae.ckpt", ".vae.safetensors"))
+                    and os.path.exists(path)):   # skips broken symlinks
+                found.append(os.path.relpath(path, folder))
+    return sorted(found, key=str.lower)
+
+
+def pick_checkpoint(mode, last=None):
+    """An installed checkpoint for `mode`, or "" when there are none (fresh install).
+
+    Order: the one last used in this mode, the MODELS preference, then the first
+    installed one that can do plain txt2img (fill/inpaint/refiner models cannot).
+    """
+    own = _find_checkpoints(os.path.join(MODELS_DIR, "checkpoints", mode))
+    # Forge lists this folder in every mode
+    common = _find_checkpoints(os.path.join(HERE, "models", "Stable-diffusion"))
+
+    last = re.sub(r"\s*\[[^]]+]\s*$", "", last or "")   # drop a trailing " [hash]"
+    for name in own + common:
+        if last in (name, os.path.splitext(os.path.basename(name))[0]):
+            return name
+    if MODELS[mode]["ckpt"] in own:
+        return MODELS[mode]["ckpt"]
+    return min(own or common, default="",
+               key=lambda n: any(w in n.lower() for w in ("fill", "inpaint", "refiner")))
+
+
+def installed_modules(mode):
+    """The mode's VAE/text encoders, swapping a missing file for an installed
+    variant of the same kind (e.g. an fp16 or GGUF T5). With no variant the
+    default path is kept, so a later download of that file just works."""
+    kinds = {"ae.safetensors": r"^ae[._-]|flux", "clip_l.safetensors": r"clip_l",
+             "t5xxl_fp8_e4m3fn.safetensors": r"t5.*xxl"}
+    mods = []
+    for path in MODELS[mode]["mods"]:
+        folder, name = os.path.split(path)
+        if not os.path.exists(path) and os.path.isdir(folder):
+            path = next((os.path.join(folder, f) for f in sorted(os.listdir(folder))
+                         if re.search(kinds[name], f.lower())
+                         and f.lower().endswith((".safetensors", ".gguf"))), path)
+        mods.append(path)
+    return mods
+
+
 def write_mode_files(mode, here=None):
     """Write this project's config/ui/profile files for `mode`.
 
@@ -167,6 +219,14 @@ def write_mode_files(mode, here=None):
         ov = c.get(f"replacer_mode_chips_{mode}_{name}", "")
         if isinstance(ov, str) and ov.strip():
             ex[short] = ov
+    # remember the checkpoint in use, so every mode comes back to its own
+    last = dict(c.get("forge_mode_checkpoints") or {})
+    if c.get("forge_preset") in MODELS and c.get("sd_model_checkpoint"):
+        last[c["forge_preset"]] = c["sd_model_checkpoint"]
+    m["ckpt"] = pick_checkpoint(mode, last.get(mode))
+    m["mods"] = installed_modules(mode)
+    m["mode_checkpoints"] = last
+    c["forge_mode_checkpoints"] = last
     c["sd_model_checkpoint"] = m["ckpt"]
     c["forge_additional_modules"] = m["mods"]
     c["forge_preset"] = mode
@@ -255,4 +315,4 @@ if __name__ == "__main__":
     _mode = (_mode or "xl").lower()
     if _mode not in ("sd", "xl", "flux"):
         _mode = "xl"
-    print("mode=" + _mode + " ckpt=" + _m["ckpt"] + " sampler=" + _m["sampler"] + "/" + _m["scheduler"])
+    print("mode=" + _mode + " ckpt=" + (_m["ckpt"] or "(none installed yet)") + " sampler=" + _m["sampler"] + "/" + _m["scheduler"])
