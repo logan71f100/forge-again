@@ -4,6 +4,8 @@ import gradio as gr
 
 from gradio.context import Context
 from modules import shared_items, shared, ui_common, sd_models, processing, infotext_utils, paths
+from modules.call_queue import queue_lock
+from modules_forge import main_thread
 from backend import memory_management, stream
 from backend.args import dynamic_args
 
@@ -20,6 +22,9 @@ ui_forge_unet_storage_dtype_options: gr.Radio = None
 ui_forge_async_loading: gr.Radio = None
 ui_forge_pin_shared_memory: gr.Radio = None
 ui_forge_inference_memory: gr.Slider = None
+# First Block Cache: enabled, threshold, start, end, max_consecutive -- the script's
+# argument order. One set for both tabs: the script hands these out as its controls.
+ui_speed_boost: list = None
 
 
 
@@ -38,6 +43,64 @@ forge_unet_storage_dtype_options = {
 
 module_list = {}
 
+SPEED_LEVELS = {'Light': 0.08, 'Balanced': 0.12, 'Fast': 0.2}
+
+
+def make_speed_boost_controls():
+    # The labels are what saved profiles, sessions and the API know these by.
+    return [
+        gr.Checkbox(False, label='First Block Cache', elem_classes=['fh-sr']),
+        gr.Slider(label='Residual difference threshold', minimum=0.0, maximum=1.0, step=0.01, value=0.12),
+        gr.Slider(label='Start (fraction of the run)', minimum=0.0, maximum=1.0, step=0.01, value=0.15),
+        gr.Slider(label='End (fraction of the run)', minimum=0.0, maximum=1.0, step=0.01, value=1.0),
+        gr.Slider(label='Max consecutive skips', minimum=-1, maximum=10, step=1, value=-1),
+    ]
+
+
+def speed_boost_values(level):
+    """Values for ui_speed_boost at `level`; None = leave that control alone."""
+    if level == 'Off':
+        return [False, None, None, None, None]
+    if level in SPEED_LEVELS:
+        return [True, SPEED_LEVELS[level], 0.15, 1.0, -1]
+    return [None] * 5
+
+
+def speed_boost_level(enabled, *values):
+    if not enabled:
+        return 'Off'
+    for level in SPEED_LEVELS:
+        if all(abs(a - b) < 1e-6 for a, b in zip(values, speed_boost_values(level)[1:])):
+            return level
+    return 'Custom'
+
+
+def _updates(values):
+    return [gr.update() if v is None else gr.update(value=v) for v in values]
+
+
+def free_gpu_memory():
+    if shared.state.job or shared.state.job_count:
+        return 'Busy, try again after'
+
+    def unload():
+        memory_management.unload_all_models()
+        memory_management.soft_empty_cache(force=True)
+
+    with queue_lock:
+        main_thread.run_and_wait_result(unload)
+    return 'Memory freed'
+
+
+def _panel_button(title, summary_id, meter=False):
+    bar = '<span class="fh-meter"><i></i></span>' if meter else ''
+    return gr.HTML(f'<button type="button" class="fh-open" aria-expanded="false"><span><small>{title}</small>'
+                   f'<b id="{summary_id}"></b>{bar}</span></button>')
+
+
+def _heading(title, hint, mode='', extra=''):
+    return gr.HTML(f'<b>{title}</b><p>{hint}</p>{extra}', elem_classes=['fh-head', mode])
+
 
 def bind_to_opts(comp, k, save=False, callback=None):
     def on_change(v):
@@ -53,36 +116,47 @@ def bind_to_opts(comp, k, save=False, callback=None):
 
 
 def make_checkpoint_manager_ui():
-    global ui_checkpoint, ui_vae, ui_clip_skip, ui_forge_unet_storage_dtype_options, ui_forge_async_loading, ui_forge_pin_shared_memory, ui_forge_inference_memory, ui_forge_preset
-
-    ui_forge_preset = gr.Radio(label="UI", value=lambda: shared.opts.forge_preset, choices=['sd', 'xl', 'flux'], elem_id="forge_ui_preset")
+    """The top bar. Controls keep the labels saved profiles, sessions and the
+    assistant know them by; the plainer names come from headings and style.css.
+    Panels are closed with CSS (javascript/header.js), never visible=False:
+    gradio 6 unmounts those, and the controls inside must stay readable."""
+    global ui_checkpoint, ui_vae, ui_clip_skip, ui_forge_unet_storage_dtype_options, ui_forge_async_loading, ui_forge_pin_shared_memory, ui_forge_inference_memory, ui_forge_preset, ui_speed_boost
 
     ckpt_list, vae_list = refresh_models()
     select_installed_models()
 
-    ui_checkpoint = gr.Dropdown(
-        value=lambda: shared.opts.sd_model_checkpoint,
-        label="Checkpoint",
-        elem_classes=['model_selection'],
-        choices=ckpt_list,
-        # tolerate a value that is transiently not in `choices`: during an in-place
-        # mode switch the choices list is repopulated for the new mode while the
-        # dropdown's .change fires; checkpoint_change resolves aliases itself, so
-        # strict membership validation would otherwise raise a preprocess Error.
-        allow_custom_value=True,
-    )
+    with gr.Column(elem_classes=['fh-mode'], min_width=0):
+        ui_forge_preset = gr.Radio(label="UI", value=lambda: shared.opts.forge_preset, choices=['sd', 'xl', 'flux'], elem_id="forge_ui_preset")
 
-    ui_vae = gr.Dropdown(
-        value=lambda: [os.path.basename(x) for x in shared.opts.forge_additional_modules],
-        multiselect=True,
-        label="VAE / Text Encoder",
-        render=False,
-        choices=vae_list,
-        # flux's modules live under the shared FORGE_MODELS_DIR, not this project's
-        # models_path, so their basenames are not in the scanned `choices`; allow them
-        # so an in-place flux switch can display the active modules as tokens.
-        allow_custom_value=True,
-    )
+    with gr.Row(elem_classes=['fh-model']):
+        ui_checkpoint = gr.Dropdown(
+            value=lambda: shared.opts.sd_model_checkpoint,
+            label="Checkpoint",
+            elem_classes=['model_selection'],
+            choices=ckpt_list,
+            # tolerate a value that is transiently not in `choices`: during an in-place
+            # mode switch the choices list is repopulated for the new mode while the
+            # dropdown's .change fires; checkpoint_change resolves aliases itself, so
+            # strict membership validation would otherwise raise a preprocess Error.
+            allow_custom_value=True,
+        )
+        refresh_button = ui_common.ToolButton(value=ui_common.refresh_symbol, elem_id="forge_refresh_checkpoint", tooltip="Rescan the model folders")
+
+    with gr.Column(elem_classes=['fh-wrap'], min_width=0):
+        _panel_button('VAE and text encoders', 'fh_parts_sum')
+        with gr.Column(elem_classes=['fh-pop']):
+            _heading('VAE and text encoders', 'Leave empty to use the ones built into the model. Flux needs all three of its files.')
+            ui_vae = gr.Dropdown(
+                value=lambda: [os.path.basename(x) for x in shared.opts.forge_additional_modules],
+                multiselect=True,
+                label="VAE / Text Encoder",
+                elem_id="forge_vae_te",
+                choices=vae_list,
+                # flux's modules live under the shared FORGE_MODELS_DIR, not this project's
+                # models_path, so their basenames are not in the scanned `choices`; allow them
+                # so an in-place flux switch can display the active modules as tokens.
+                allow_custom_value=True,
+            )
 
     def gr_refresh_models():
         a, b = refresh_models()
@@ -91,7 +165,6 @@ def make_checkpoint_manager_ui():
                     gr.update(choices=b, value=[os.path.basename(x) for x in shared.opts.forge_additional_modules]))
         return gr.update(choices=a), gr.update(choices=b)
 
-    refresh_button = ui_common.ToolButton(value=ui_common.refresh_symbol, elem_id=f"forge_refresh_checkpoint", tooltip="Refresh")
     refresh_button.click(
         fn=gr_refresh_models,
         inputs=[],
@@ -107,14 +180,41 @@ def make_checkpoint_manager_ui():
         queue=False
     )
 
-    ui_vae.render()
+    with gr.Column(elem_classes=['fh-wrap'], min_width=0):
+        _panel_button('Speed and memory', 'fh_mem_sum', meter=True)
+        with gr.Column(elem_classes=['fh-pop']):
+            _heading('GPU memory for the model', 'The rest is kept free for making the image. Was "GPU Weights (MB)".', 'fh-gpu',
+                     '<p id="fh_mem_split"></p><p id="fh_mem_low" role="status" hidden>Too little left for making the image. Generation can be about 10 times slower.</p>')
+            ui_forge_inference_memory = gr.Slider(label="GPU Weights (MB)", elem_id="forge_gpu_weights", value=lambda: total_vram - shared.opts.forge_inference_memory, minimum=0, maximum=int(memory_management.total_vram), step=1)
+            gr.HTML('<b>Recent images</b><table><thead><tr><th>Size</th><th>Kept free</th><th>Peak use</th></tr></thead><tbody id="fh_runs"></tbody></table>'
+                    '<p>Forge checks this before every image and keeps more memory free when a big one needs it.</p>', elem_classes=['fh-head'])
 
-    ui_forge_unet_storage_dtype_options = gr.Dropdown(label="Diffusion in Low Bits", value=lambda: shared.opts.forge_unet_storage_dtype, choices=list(forge_unet_storage_dtype_options.keys()))
+            _heading('Model precision', 'Lower precision uses less memory. Was "Diffusion in Low Bits".', 'fh-gpu')
+            ui_forge_unet_storage_dtype_options = gr.Dropdown(label="Diffusion in Low Bits", value=lambda: shared.opts.forge_unet_storage_dtype, choices=list(forge_unet_storage_dtype_options.keys()))
+            _heading("When the model doesn't fit", 'How the overflow is moved to the GPU. Was "Swap Method".', 'fh-flux')
+            ui_forge_async_loading = gr.Radio(label="Swap Method", value=lambda: shared.opts.forge_async_loading, choices=['Queue', 'Async'])
+            _heading('Where the overflow waits', 'Was "Swap Location".', 'fh-flux')
+            ui_forge_pin_shared_memory = gr.Radio(label="Swap Location", value=lambda: shared.opts.forge_pin_shared_memory, choices=['CPU', 'Shared'])
+            _heading('Clip skip', "Leave at 1 unless the model's page asks for 2.", 'fh-sd')
+            ui_clip_skip = gr.Slider(label="Clip skip", value=lambda: shared.opts.CLIP_stop_at_last_layers, **{"minimum": 1, "maximum": 12, "step": 1})
+
+            _heading('Speed boost', 'Skips most of the work on steps where the picture has barely changed. Light changes the picture least, '
+                                    'Balanced is recommended for Flux, Fast may lose fine detail. Was "First Block Cache" on each tab.')
+            # derived from the controls below, so it is not a setting of its own
+            boost_level = gr.Dropdown(label="Speed boost", value='Off', choices=['Off', *SPEED_LEVELS], allow_custom_value=True, elem_id="forge_boost_level", elem_classes=['fh-derived'])
+            gr.HTML('<button type="button" class="fh-tune-toggle" aria-expanded="false">Fine-tune</button>', elem_classes=['fh-tune-row'])
+            with gr.Column(elem_classes=['fh-tune']):
+                ui_speed_boost = make_speed_boost_controls()
+
+    boost_level.input(lambda level: _updates(speed_boost_values(level)), inputs=[boost_level], outputs=ui_speed_boost, queue=False, show_progress=False)
+    for comp in ui_speed_boost:
+        comp.change(speed_boost_level, inputs=ui_speed_boost, outputs=[boost_level], queue=False, show_progress=False)
+
+    free_button = gr.Button('Free GPU memory', elem_id="forge_free_memory", elem_classes=['fh-tool'], min_width=0)
+    free_button.click(free_gpu_memory, outputs=[free_button], queue=False, show_progress=False).then(
+        fn=None, js="() => new Promise(r => setTimeout(() => r('Free GPU memory'), 2500))", outputs=[free_button])
+
     bind_to_opts(ui_forge_unet_storage_dtype_options, 'forge_unet_storage_dtype', save=True, callback=refresh_model_loading_parameters)
-
-    ui_forge_async_loading = gr.Radio(label="Swap Method", value=lambda: shared.opts.forge_async_loading, choices=['Queue', 'Async'])
-    ui_forge_pin_shared_memory = gr.Radio(label="Swap Location", value=lambda: shared.opts.forge_pin_shared_memory, choices=['CPU', 'Shared'])
-    ui_forge_inference_memory = gr.Slider(label="GPU Weights (MB)", value=lambda: total_vram - shared.opts.forge_inference_memory, minimum=0, maximum=int(memory_management.total_vram), step=1)
 
     mem_comps = [ui_forge_inference_memory, ui_forge_async_loading, ui_forge_pin_shared_memory]
 
@@ -124,7 +224,6 @@ def make_checkpoint_manager_ui():
 
     Context.root_block.load(ui_refresh_memory_management_settings, inputs=mem_comps, queue=False, show_progress=False)
 
-    ui_clip_skip = gr.Slider(label="Clip skip", value=lambda: shared.opts.CLIP_stop_at_last_layers, **{"minimum": 1, "maximum": 12, "step": 1})
     bind_to_opts(ui_clip_skip, 'CLIP_stop_at_last_layers', save=True)
 
     ui_checkpoint.change(checkpoint_change, inputs=[ui_checkpoint], show_progress=False)
@@ -243,8 +342,8 @@ def refresh_memory_management_settings(async_loading=None, inference_memory=None
         print(f'[Low VRAM Warning] You just set Forge to use 100% GPU memory ({model_memory:.2f} MB) to load model weights.')
         print('[Low VRAM Warning] This means you will have 0% GPU memory (0.00 MB) to do matrix computation. Computations may fallback to CPU or go Out of Memory.')
         print('[Low VRAM Warning] In many cases, image generation will be 10x slower.')
-        print("[Low VRAM Warning] To solve the problem, you can set the 'GPU Weights' (on the top of page) to a lower value.")
-        print("[Low VRAM Warning] If you cannot find 'GPU Weights', switch to the 'xl' or 'flux' mode in the 'UI' area on the left-top corner of the webpage.")
+        print("[Low VRAM Warning] To solve the problem, you can lower 'GPU memory for the model' (was GPU Weights) under 'Speed and memory' at the top of the page.")
+        print("[Low VRAM Warning] The slider is there in SDXL and Flux mode.")
         print('[Low VRAM Warning] Make sure that you know what you are testing.')
         print('------------------')
     else:
@@ -353,24 +452,6 @@ def get_a1111_ui_component(tab, label):
             return f.component
 
 
-def _first_block_cache_accordions():
-    """The First Block Cache "enabled" accordion for [txt2img, img2img], or None
-    for a tab whose scripts are not built yet (lazy img2img) or when the
-    extension is absent. It is the script's first control, so inputs[args_from]."""
-    from modules import scripts
-    found = []
-    for runner in (getattr(scripts, 'scripts_txt2img', None), getattr(scripts, 'scripts_img2img', None)):
-        comp = None
-        inputs = getattr(runner, 'inputs', None) or []
-        for s in getattr(runner, 'alwayson_scripts', None) or []:
-            if os.path.basename(getattr(s, 'filename', '') or '') == 'forge_first_block_cache.py':
-                if s.args_from is not None and s.args_from < len(inputs):
-                    comp = inputs[s.args_from]
-                break
-        found.append(comp)
-    return found
-
-
 def forge_main_entry():
     ui_txt2img_width = get_a1111_ui_component('txt2img', 'Size-1')
     ui_txt2img_height = get_a1111_ui_component('txt2img', 'Size-2')
@@ -412,13 +493,10 @@ def forge_main_entry():
         ui_txt2img_hr_distilled_cfg,
     ]
 
-    # First Block Cache follows the mode like the controls above: on for flux,
+    # The speed boost follows the mode like the controls above: Balanced for flux,
     # off for sd/xl (set_mode.MODELS[mode]["fbc"]). Appended AFTER the fixed
-    # list so on_preset_change's positional returns stay aligned; a lazily
-    # built img2img accordion is None here and filtered out below, picking up
-    # the same default from ui-config when it is built.
-    fbc_targets = _first_block_cache_accordions()
-    output_targets += fbc_targets
+    # list so on_preset_change's positional returns stay aligned.
+    output_targets += ui_speed_boost
 
     # LAZY IMG2IMG: when the img2img tab body is deferred (built via gr.render only on first tab
     # select), its 6 components above (ui_img2img_width/height/cfg/distilled_cfg/sampler/scheduler)
@@ -436,7 +514,7 @@ def forge_main_entry():
         if full is None:
             return None
         fbc_on = bool(_load_set_mode().MODELS.get(shared.opts.forge_preset, {}).get("fbc", False))
-        full = list(full) + [gr.update(value=fbc_on) for _ in fbc_targets]
+        full = list(full) + _updates(speed_boost_values('Balanced' if fbc_on else 'Off'))
         return [full[i] for i in _valid_target_idx]
 
     # IN-PLACE mode switch (no restart, no page reload). Handlers on the same

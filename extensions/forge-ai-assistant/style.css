@@ -256,6 +256,7 @@
 }
 
 #fai-restore-session {
+    flex: 1;
     padding: 3px 12px;
     background: #32323e;
     color: #ddd;
@@ -288,7 +289,7 @@
     cursor: pointer;
 }
 
-#fai-profile-save {
+#fai-profile-save, #fai-profile-delete, #fai-clear-session {
     flex: none;
     padding: 2px 8px;
     background: #32323e;
@@ -299,6 +300,6 @@
     cursor: pointer;
 }
 
-#fai-profile-save:hover {
+#fai-profile-save:hover, #fai-profile-delete:hover, #fai-clear-session:hover {
     background: #3e3e4c;
 }

@@ -1302,6 +1302,12 @@ def setup_ui_api(app):
 
     app.add_api_route("/internal/quicksettings-hint", quicksettings_hint, methods=["GET"], response_model=list[QuicksettingsHint])
 
+    def recent_runs():
+        from modules import processing
+        return list(processing.recent_runs)
+
+    app.add_api_route("/internal/recent-runs", recent_runs, methods=["GET"])
+
     # boot_id lets the front-end watchdog tell a connection blip apart from a
     # server RESTART: a stale page's gradio session is dead against a new
     # process (progress events freeze mid-run, submits misbehave), and the only

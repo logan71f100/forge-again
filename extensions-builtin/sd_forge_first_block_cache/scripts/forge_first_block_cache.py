@@ -1,7 +1,5 @@
-import gradio as gr
-
 from modules import scripts
-from modules.ui_components import InputAccordion
+from modules_forge import main_entry
 from backend.misc.first_block_cache import cache as first_block_cache
 
 
@@ -26,16 +24,10 @@ class FirstBlockCacheForForge(scripts.Script):
         return scripts.AlwaysVisible
 
     def ui(self, *args, **kwargs):
-        with InputAccordion(False, label=self.title(), elem_id=self.elem_id("enabled")) as enabled:
-            with gr.Row():
-                threshold = gr.Slider(label='Residual difference threshold', minimum=0.0, maximum=1.0, step=0.01, value=0.12,
-                                      info='Skip a step when the first block moved less than this (relative L1). 0.05 is conservative, 0.12 is the common Flux default, 0.2+ trades visible detail for speed.')
-                max_consecutive = gr.Slider(label='Max consecutive skips', minimum=-1, maximum=10, step=1, value=-1,
-                                            info='Force a full step after this many skipped ones. -1 = unlimited.')
-            with gr.Row():
-                start = gr.Slider(label='Start (fraction of the run)', minimum=0.0, maximum=1.0, step=0.01, value=0.0,
-                                  info='No caching before this point. The first steps set the composition; 0.1-0.2 keeps them exact.')
-                end = gr.Slider(label='End (fraction of the run)', minimum=0.0, maximum=1.0, step=0.01, value=1.0)
+        # The controls live in the top bar and serve both tabs. Without a UI
+        # (--nowebui) there is no bar, and the API still needs their defaults.
+        controls = main_entry.ui_speed_boost or main_entry.make_speed_boost_controls()
+        enabled, threshold, start, end, max_consecutive = controls
 
         self.infotext_fields = [
             (enabled, lambda d: d.get("fbcache_threshold", None) is not None),

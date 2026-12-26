@@ -943,7 +943,7 @@ BOT_STATE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__
 
 # Named settings profiles ({name: {ts, uiSnapshots, uiActiveTab}}) — saved via
 # the 💾 button next to the profile dropdown in Forge's top bar.
-PROFILES_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui_profiles.json")
+PROFILES_FILE = os.environ.get("FORGE_AI_PROFILES_FILE") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui_profiles.json")
 
 
 def _profiles_load():
@@ -1804,6 +1804,19 @@ def on_app_started(demo, app):
         try:
             p = _profiles_load()
             p[name] = payload.get("state") or {}
+            _profiles_store(p)
+            return {"ok": True, "profiles": sorted(p.keys())}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    @app.post("/forge-ai/profiles/delete")
+    def profiles_delete(payload: dict = Body(...)):
+        name = str(payload.get("name", ""))
+        try:
+            p = _profiles_load()
+            if name not in p:
+                return {"ok": False, "error": f"no profile named '{name}'"}
+            del p[name]
             _profiles_store(p)
             return {"ok": True, "profiles": sorted(p.keys())}
         except Exception as e:

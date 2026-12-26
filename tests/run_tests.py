@@ -951,24 +951,6 @@ class ServerSession:
 
         json.dump(data, open(settings, "w", encoding="utf-8"), indent=4)
 
-        # Build the First Block Cache accordion with the OPPOSITE of what this
-        # session's mode pushes on page load, so "ui: input accordions show
-        # their real value" always sees a server-pushed value that differs from
-        # the built one -- the case inputAccordion.js used to lose. Unseeded, a
-        # mode that builds and pushes the same value never exercises the race.
-        # The fixture carries no forge_preset unless the flux branch above set
-        # one, so the server falls back to the option default, 'sd'.
-        try:
-            import importlib.util as _ilu
-            _spec = _ilu.spec_from_file_location("forge_set_mode_seed", os.path.join(ROOT, "set_mode.py"))
-            _sm = _ilu.module_from_spec(_spec)
-            _spec.loader.exec_module(_sm)
-            _pushed = bool(_sm.MODELS.get(data.get("forge_preset", "sd"), {}).get("fbc", False))
-            _key = f"customscript/forge_first_block_cache.py/txt2img/{_sm.FBC_TITLE}/value"
-            json.dump({_key: not _pushed}, open(os.path.join(self.tmp, "ui-config.json"), "w", encoding="utf-8"), indent=4)
-        except Exception:
-            pass   # best-effort: the check still runs, just without a forced mismatch
-
         env = dict(os.environ)
         env.update(FORGE_NO_LLM="1", SD_WEBUI_RESTARTING="1", PYTHONUNBUFFERED="1",
                    # Only config.json was being isolated. The UI tier opens
@@ -977,7 +959,8 @@ class ServerSession:
                    # REAL last_session.json -- so a later restore dragged the
                    # user into an img2img tab they had never configured, and
                    # paid the cost of building it. Give the harness its own.
-                   FORGE_AI_SESSION_FILE=os.path.join(self.tmp, "last_session.json"))
+                   FORGE_AI_SESSION_FILE=os.path.join(self.tmp, "last_session.json"),
+                   FORGE_AI_PROFILES_FILE=os.path.join(self.tmp, "ui_profiles.json"))
 
         cmd = [venv_python(), "launch.py", "--port", str(self.port), "--api",
                "--skip-install", "--skip-python-version-check", "--no-half-vae",
@@ -2145,6 +2128,58 @@ def check_ui_regression() -> None:
                            "value tracks mode both ways")
             except Exception as e:
                 record("ui: mode switch refreshes checkpoint list", FAIL, f"{type(e).__name__}: {str(e)[:160]}")
+
+            # --- top bar panels, speed boost, profile delete ------------------
+            try:
+                problems = []
+                page.click(".fh-wrap:has(#fh_mem_sum) .fh-open", timeout=15000)
+                page.wait_for_timeout(800)
+                if not page.is_visible("#fh_runs"):
+                    problems.append("the Speed and memory panel did not open")
+
+                def _boost():
+                    return page.evaluate("""() => ({
+                        level: document.querySelector('#forge_boost_level input').value,
+                        on: document.querySelector('.fh-sr input').checked,
+                        threshold: document.querySelector('.fh-tune input[type=range]').value})""")
+
+                def _pick(level):
+                    page.click("#forge_boost_level input", timeout=15000)
+                    page.wait_for_timeout(500)
+                    page.locator("ul.options li, [role=option]", has_text=level).first.click()
+                    page.wait_for_timeout(1500)
+                    return _boost()
+
+                fast, off = _pick("Fast"), _pick("Off")
+                if not (fast["on"] and float(fast["threshold"]) == 0.2 and fast["level"] == "Fast"):
+                    problems.append(f"Fast gave {fast}")
+                if off["on"] or off["level"] != "Off":
+                    problems.append(f"Off gave {off}")
+                page.keyboard.press("Escape")
+                page.mouse.click(5, 600)
+                page.wait_for_timeout(300)
+                if page.is_visible("#fh_runs"):
+                    problems.append("the panel did not close")
+                if page.query_selector("#tab_txt2img .input-accordion:has-text('First Block Cache')"):
+                    problems.append("First Block Cache is still on the txt2img tab")
+                record("ui: top bar panels and speed boost", FAIL if problems else PASS,
+                       "; ".join(problems) or "opens, closes, levels set the real controls")
+            except Exception as e:
+                record("ui: top bar panels and speed boost", FAIL, f"{type(e).__name__}: {str(e)[:200]}")
+
+            try:
+                for name in ("harness-keep", "harness-drop"):
+                    s.post("/forge-ai/profiles/save", {"name": name, "state": {"uiSnapshots": {}}})
+                page.evaluate("() => document.querySelector('#fai-session-tools').remove()")
+                page.wait_for_selector("#fai-profile-select option[value='harness-drop']", state="attached", timeout=20000)
+                page.once("dialog", lambda d: d.accept())
+                page.click("#fai-profile-delete")
+                page.select_option("#fai-profile-select", "harness-drop")
+                page.wait_for_selector("#fai-profile-select option[value='harness-drop']", state="detached", timeout=10000)
+                left = page.evaluate("async () => (await (await fetch('/forge-ai/profiles')).json()).profiles")
+                record("ui: delete a saved profile", PASS if left == ["harness-keep"] else FAIL, f"left: {left}")
+            except Exception as e:
+                record("ui: delete a saved profile", FAIL, f"{type(e).__name__}: {str(e)[:200]}")
 
             # --- attributed errors must highlight the responsible control ----
             # call_queue renders recognizable errors with data-field carrying the
