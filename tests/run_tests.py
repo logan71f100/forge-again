@@ -813,7 +813,11 @@ class ServerSession:
             spec = importlib.util.spec_from_file_location(
                 "forge_set_mode", os.path.join(ROOT, "set_mode.py"))
             sm = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(sm)
+            sys.path.insert(0, ROOT)        # it uses modules/json_file.py
+            try:
+                spec.loader.exec_module(sm)
+            finally:
+                sys.path.remove(ROOT)
             data["forge_preset"] = "flux"
             data["forge_additional_modules"] = sm.MODELS["flux"]["mods"]
             ckpt_dir = os.path.join(models, "checkpoints", "flux")
