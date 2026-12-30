@@ -161,10 +161,14 @@ class InterrogateModels:
         # captioners are present, files[0] is whichever sorted first -- taking
         # it would silently load base while the setting says large (and blow up
         # on the 768-vs-1024 vision width). Pick the requested file by name.
-        wanted = os.path.join(model_dir, download_name)
         path = next((f for f in files if os.path.normcase(os.path.basename(f)) == os.path.normcase(download_name)), None)
         if path is None:
-            path = wanted if os.path.exists(wanted) else files[0]
+            # load_models only downloads into an EMPTY folder, so with one of the
+            # two there the other never arrived, and files[0] -- the wrong
+            # one -- was loaded into a network of another size
+            path = modelloader.load_file_from_url(
+                f'https://storage.googleapis.com/sfr-vision-language-research/BLIP/models/{download_name}',
+                model_dir=model_dir, file_name=download_name)
 
         print(f'[Interrogate] Loading BLIP caption model: {os.path.basename(path)} (vit={vit})')
         blip_model = models.blip.blip_decoder(pretrained=path, image_size=blip_image_eval_size, vit=vit, med_config=os.path.join(paths.paths["BLIP"], "configs", "med_config.json"))

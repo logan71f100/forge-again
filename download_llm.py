@@ -2,7 +2,7 @@
 """Download the AI assistant's vision model on first launch.
 
 Called by the start scripts after set_mode, before Forge launches. The model is
-large (~18 GB) and public (unsloth GGUF), so it is fetched on demand rather than
+large (~7.5 GB) and public, so it is fetched on demand rather than
 bundled. Resumable and idempotent: skips files that are already complete.
 
 Skip entirely with the FORGE_NO_LLM environment variable (the assistant simply
@@ -16,12 +16,14 @@ import time
 import urllib.request
 import urllib.error
 
-REPO = "unsloth/Qwen3-VL-30B-A3B-Thinking-GGUF"
-SUBDIR = "Qwen3-VL-30B-A3B-Thinking"
-FILES = [
-    "Qwen3-VL-30B-A3B-Thinking-UD-Q4_K_XL.gguf",  # ~17.7 GB main weights
-    "mmproj-F16.gguf",                            # ~1 GB vision projector
-]
+SUBDIR = "Qwen3.8-9B-Distill"
+# local name -> (repository, name there). The distilled model keeps the vision
+# part of the 9B it was made from, which is published beside that one.
+FILES = {
+    "Qwen3.8-9B-Q5_K_M.gguf": ("empero-ai/Qwen3.8-9B-Distill-GGUF", "Qwen3.8-9B-Q5_K_M.gguf"),  # 6.6 GB
+    "mmproj-f16.gguf": ("unsloth/Qwen3.5-9B-GGUF", "mmproj-F16.gguf"),                          # 0.9 GB, lets it see pictures
+}
+MODEL = f"{SUBDIR}/{next(iter(FILES))}"
 CHUNK = 8 * 1024 * 1024
 
 
@@ -103,16 +105,16 @@ def main():
     # a configured models dir wins; else <FORGE_MODELS_DIR or ./models>/llm.
     default_dir = os.path.join(os.environ.get("FORGE_MODELS_DIR", os.path.join(here, "models")), "llm")
     models_dir = str(cfg.get("forge_ai_models_dir") or "").strip() or default_dir
-    model_rel = str(cfg.get("forge_ai_model") or "").strip() or f"{SUBDIR}/{FILES[0]}"
+    model_rel = str(cfg.get("forge_ai_model") or "").strip() or MODEL
 
-    # Already have the configured model somewhere (e.g. an existing text-gen setup)? Done.
+    # Already have the configured model somewhere? Done.
     configured = os.path.join(models_dir, model_rel.replace("/", os.sep))
     if os.path.exists(configured) and os.path.getsize(configured) > 0:
         return 0
 
     # If the config points at a CUSTOM model we don't host, don't guess — let the
     # user supply it. Only auto-fetch our known default.
-    if model_rel.replace("\\", "/") != f"{SUBDIR}/{FILES[0]}":
+    if model_rel.replace("\\", "/") != MODEL:
         print(f"[ai] configured model '{model_rel}' not found under {models_dir}; provide it or change Settings > AI Assistant.")
         return 0
 
@@ -122,12 +124,13 @@ def main():
     if not need:
         return 0
 
-    print("[ai] Fetching the assistant vision model (~18 GB, first run only).")
+    print("[ai] Fetching the assistant vision model (~7.5 GB, first run only).")
     print("[ai] Set FORGE_NO_LLM=1 to skip this if you do not want the AI assistant.")
     ok = True
     for fn in need:
         out = os.path.join(dest, fn)
-        url = f"https://huggingface.co/{REPO}/resolve/main/{fn}"
+        repo, name = FILES[fn]
+        url = f"https://huggingface.co/{repo}/resolve/main/{name}"
         print(f"[ai] downloading {fn} ...")
         try:
             download(url, out)

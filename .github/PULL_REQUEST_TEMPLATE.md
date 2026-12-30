@@ -16,7 +16,7 @@
 - [ ] Focused on a single change; unrelated cleanup split out
 - [ ] Tested the affected mode(s) end to end
 - [ ] For UI changes: attached a before/after screenshot below
-- [ ] Respected the gradio-6 gotchas (see [PORTING.md](../PORTING.md)) — `visible=False` mounting, `change` vs `input`, keeping tab-build gates queued, etc.
+- [ ] UI changes follow [PORTING.md](../PORTING.md), and `python tests/run_tests.py --ui` passes
 
 ## Screenshot (for UI changes)
 

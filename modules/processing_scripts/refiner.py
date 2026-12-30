@@ -4,6 +4,7 @@ from modules import scripts, sd_models
 from modules.infotext_utils import PasteField
 from modules.ui_common import create_refresh_button
 from modules.ui_components import InputAccordion
+from modules_forge import main_entry
 
 
 class ScriptRefiner(scripts.ScriptBuiltinUI):
@@ -27,6 +28,8 @@ class ScriptRefiner(scripts.ScriptBuiltinUI):
         
                 refiner_switch_at = gr.Slider(value=0.8, label="Switch at", minimum=0.01, maximum=1.0, step=0.01, elem_id=self.elem_id("switch_at"), tooltip="fraction of sampling steps when the switch to refiner model should happen; 1=never, 0.5=switch in the middle of generation")
         
+        main_entry.follows_mode(refiner_checkpoint, lambda: gr.update(choices=["", *sd_models.checkpoint_tiles(use_short=True)], value=''))
+
         def lookup_checkpoint(title):
             info = sd_models.get_closet_checkpoint_match(title)
             return None if info is None else info.short_title

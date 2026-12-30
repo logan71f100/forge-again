@@ -1,6 +1,7 @@
 from __future__ import annotations
 import base64
 import io
+import threading
 import time
 
 import gradio as gr
@@ -25,23 +26,50 @@ recorded_results = []
 # references, not image copies -- keeping more is cheap.
 recorded_results_limit = 16
 
+# Stopped before their turn came. Kept by name, because the request to stop a
+# picture can overtake the one that asks for it.
+cancelled_tasks = OrderedDict()
+_turn = threading.Lock()        # held while it is decided whose turn it is
+
+
+class Cancelled(Exception):
+    """This task was stopped before it started."""
+
 
 def start_task(id_task):
     global current_task
 
-    current_task = id_task
-    pending_tasks.pop(id_task, None)
+    with _turn:
+        pending_tasks.pop(id_task, None)
+        if cancelled_tasks.pop(id_task, None):
+            raise Cancelled
+        current_task = id_task
 
 
 def finish_task(id_task):
     global current_task
 
-    if current_task == id_task:
-        current_task = None
+    with _turn:
+        if current_task == id_task:
+            current_task = None
 
-    finished_tasks.append(id_task)
-    if len(finished_tasks) > 16:
-        finished_tasks.pop(0)
+        pending_tasks.pop(id_task, None)
+        finished_tasks.append(id_task)
+        if len(finished_tasks) > 16:
+            finished_tasks.pop(0)
+
+
+def if_running(id_task, act):
+    """Do this to the task if its turn has come, and otherwise see to it that it never does."""
+    with _turn:
+        if id_task == current_task:
+            act()
+            return True
+        if id_task not in finished_tasks:
+            cancelled_tasks[id_task] = True
+            if len(cancelled_tasks) > 64:
+                cancelled_tasks.popitem(last=False)
+        return False
 
 def create_task_id(task_type):
     N = 7

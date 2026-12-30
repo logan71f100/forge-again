@@ -177,7 +177,7 @@ fi
 #
 # Everything here is BEST EFFORT. The assistant is optional, so a missing
 # compiler or a failed build must warn and let Forge start anyway -- never `fail`.
-LLAMA_CPP_COMMIT="${LLAMA_CPP_COMMIT:-33ca0dcb9d78c7c3a3b543db4c5fc9182abfe519}"   # base revision the patch applies to
+LLAMA_CPP_COMMIT="${LLAMA_CPP_COMMIT:-7b923e60af99239b876f33c192b736623ab573cf}"   # base revision the patch applies to
 LLAMA_CPP_REPO="${LLAMA_CPP_REPO:-https://github.com/ggml-org/llama.cpp}"
 LLAMA_CPP_SRC="${LLAMA_CPP_SRC:-forge-llm/src/llama.cpp}"
 LLAMA_CPP_BUILD="${LLAMA_CPP_BUILD:-forge-llm/src/build}"

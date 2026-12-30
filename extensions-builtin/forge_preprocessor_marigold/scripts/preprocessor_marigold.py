@@ -1,16 +1,18 @@
 from modules_forge.supported_preprocessor import Preprocessor, PreprocessorParameter
-from modules_forge.shared import preprocessor_dir, add_supported_preprocessor
+from modules_forge.shared import add_supported_preprocessor
 from modules_forge.utils import resize_image_with_pad
 
-
-import os
 import torch
 import numpy as np
 
-from marigold.model.marigold_pipeline import MarigoldPipeline
-from huggingface_hub import snapshot_download
+from huggingface_hub import try_to_load_from_cache
+from modules.util import ask_first_download
 from modules_forge.diffusers_patcher import DiffusersModelPatcher
 from modules_forge.utils import numpy_to_pytorch, HWC3
+
+# Version 1.1 needs 4 steps where the first one took 20. Version 2 (2026) is a
+# 20 billion parameter model, which is out of proportion for a depth map.
+REPO = "prs-eth/marigold-depth-v1-1"
 
 
 class PreprocessorMarigold(Preprocessor):
@@ -21,7 +23,8 @@ class PreprocessorMarigold(Preprocessor):
         self.model_filename_filters = ['depth']
         self.slider_resolution = PreprocessorParameter(
             label='Resolution', minimum=128, maximum=2048, value=768, step=8, visible=True)
-        self.slider_1 = PreprocessorParameter(visible=False)
+        self.slider_1 = PreprocessorParameter(
+            label='Steps', minimum=1, maximum=20, value=4, step=1, visible=True)
         self.slider_2 = PreprocessorParameter(visible=False)
         self.slider_3 = PreprocessorParameter(visible=False)
         self.show_control_mode = True
@@ -30,17 +33,19 @@ class PreprocessorMarigold(Preprocessor):
         self.diffusers_patcher = None
 
     def load_model(self):
-        if self.model_patcher is not None:
+        if self.diffusers_patcher is not None:
             return
 
+        from diffusers import MarigoldDepthPipeline
+
+        ask_first_download(self.name, 2.6e9, isinstance(try_to_load_from_cache(REPO, "unet/diffusion_pytorch_model.fp16.safetensors"), str))
         self.diffusers_patcher = DiffusersModelPatcher(
-            pipeline_class=MarigoldPipeline,
-            pretrained_path="Bingxin/Marigold",
-            enable_xformers=False,
-            noise_scheduler_type='DDIMScheduler')
+            pipeline_class=MarigoldDepthPipeline,
+            pretrained_model_name_or_path=REPO,
+            variant="fp16",
+            torch_dtype=torch.float16)
 
-        return
-
+    @torch.no_grad()
     def __call__(self, input_image, resolution, slider_1=None, slider_2=None, slider_3=None, **kwargs):
         input_image, remove_pad = resize_image_with_pad(input_image, resolution)
 
@@ -52,17 +57,15 @@ class PreprocessorMarigold(Preprocessor):
             batchsize=1, latent_width=W // 8, latent_height=H // 8
         )
 
-        with torch.no_grad():
-            img = numpy_to_pytorch(input_image).movedim(-1, 1)
-            img = self.diffusers_patcher.move_tensor_to_current_device(img)
-
-            img = img * 2.0 - 1.0
-            depth = self.diffusers_patcher.pipeline(img, num_inference_steps=20, show_pbar=False)
-            depth = 0.5 - depth * 0.5
-            depth = depth.movedim(1, -1)[0].cpu().numpy()
-            depth_image = HWC3((depth * 255.0).clip(0, 255).astype(np.uint8))
-
-        return remove_pad(depth_image)
+        img = self.diffusers_patcher.move_tensor_to_current_device(numpy_to_pytorch(input_image).movedim(-1, 1))
+        depth = self.diffusers_patcher.pipeline(
+            img,
+            num_inference_steps=int(slider_1) if slider_1 and slider_1 >= 1 else 4,
+            processing_resolution=0,        # the size was chosen with the slider
+            generator=torch.Generator(img.device).manual_seed(0),       # the same picture gives the same map
+        ).prediction[0]
+        # 0 is near: control models want near to be bright
+        return remove_pad(HWC3(((1.0 - depth) * 255.0).clip(0, 255).astype(np.uint8)))
 
 
 add_supported_preprocessor(PreprocessorMarigold())

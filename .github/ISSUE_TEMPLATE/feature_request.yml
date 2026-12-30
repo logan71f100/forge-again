@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        This fork's focus is the modernized stack (Gradio 6 / transformers 5),
+        This fork's focus is the modernized stack (its own web UI, transformers 5),
         the per-mode UI, and the built-in AI assistant. Requests that fit that
         scope are most likely to land — general Forge/A1111 features may be a
         better fit upstream.

@@ -158,11 +158,20 @@ def setup_model():
     patch_given_betas()
 
 
+scan_lock = threading.RLock()
+
+
 def checkpoint_tiles(use_short=False):
-    return [x.short_title if use_short else x.name for x in checkpoints_list.values()]
+    with scan_lock:     # while the folder is scanned the list is not complete
+        return [x.short_title if use_short else x.name for x in checkpoints_list.values()]
 
 
 def list_models():
+    with scan_lock:
+        _list_models()
+
+
+def _list_models():
     checkpoints_list.clear()
     checkpoint_aliases.clear()
 
@@ -488,6 +497,9 @@ def forge_model_reload():
     if model_data.sd_model:
         shared.state.textinfo = "Freeing VRAM…"
         model_data.sd_model = None
+        # Nothing is loaded from here on. If the load below fails, going back to
+        # the model that worked must load it, not find it "already loaded".
+        model_data.forge_hash = ''
         memory_management.unload_all_models()
         memory_management.soft_empty_cache()
         gc.collect()

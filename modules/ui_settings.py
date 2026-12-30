@@ -156,12 +156,7 @@ class UiSettings:
             # and by the quicksettings handlers (run_settings_single) which are wired at page
             # build time, so it must exist before the Settings tab is opened.
             #
-            # gradio 6 only mounts the ACTIVE tab's DOM, and does not mount visible=False
-            # components at all (gradio 4 mounted everything, hidden). ui.js reads
-            # #settings_json's textarea to populate window.opts, which nearly all frontend JS
-            # (progress bar, live previews, hints, zoom) depends on -- so this is created
-            # render=False here and rendered CSS-hidden at the demo's always-mounted top level
-            # in modules/ui.py, next to the quicksettings row.
+            # Rendered in modules/ui.py, outside the tabs.
             self.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=True, elem_classes=['webui-hidden-mounted'], render=False)
 
             restart_gradio.click(
@@ -178,12 +173,7 @@ class UiSettings:
 
             @gr.render(triggers=[self.settings_built_gate.change])
             def _render_settings_body():
-                # force_interactive_components: lazily-built body -> without the
-                # interactive-inference override gradio renders the settings inputs
-                # (sliders/dropdowns/radios) disabled.
-                from modules import gradio_extensions
-                with gradio_extensions.force_interactive_components():
-                    self._build_settings_body()
+                self._build_settings_body()
 
         self.interface = settings_interface
 
@@ -234,6 +224,18 @@ class UiSettings:
                 current_row.__exit__()
                 current_tab.__exit__()
 
+            built = {k: c for (k, _), c in zip(opts.data_labels.items(), self.components) if c is not self.dummy_component and hasattr(c, "value")}
+
+            def settings_now():
+                now = {}
+                for k, c in built.items():
+                    value = opts.data.get(k, opts.data_labels[k].default)
+                    if value != c.value:
+                        now[c] = {"value": value}
+                return now
+
+            main_entry.at_open(settings_now)
+
             with gr.TabItem("Defaults", id="defaults", elem_id="settings_tab_defaults"):
                 loadsave.create_ui()
 
@@ -262,7 +264,6 @@ class UiSettings:
                 gr.HTML(shared.html("licenses.html"), elem_id="licenses")
 
             self.show_all_pages = gr.Button(value="Show all pages", elem_id="settings_show_all_pages")
-            # clicked from settings.js; gradio 6 does not mount visible=False, so mount CSS-hidden
             self.show_one_page = gr.Button(value="Show only one page", elem_id="settings_show_one_page", visible=True, elem_classes=['webui-hidden-mounted'])
             self.show_one_page.click(lambda: None)
 
@@ -389,7 +390,7 @@ class UiSettings:
             model = sd_models.match_checkpoint_to_name(model)
             return model, vae, opts.dumpjson()
 
-        # clicked from JS (selectCheckpoint in ui.js) -- must be mounted; gradio 6 unmounts visible=False
+        # clicked by the page
         button_set_checkpoint = gr.Button('Change checkpoint', elem_id='change_checkpoint', visible=True, elem_classes=['webui-hidden-mounted'])
         button_set_checkpoint.click(
             fn=button_set_checkpoint_change,

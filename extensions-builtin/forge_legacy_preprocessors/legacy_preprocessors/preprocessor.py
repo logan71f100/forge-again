@@ -12,8 +12,10 @@ from annotator.util import HWC3
 from typing import Callable, Tuple, Union
 
 from modules import devices
+from modules.util import ask_first_download
 
 import contextlib
+from modules_forge.face_analysis import face_analysis, find_faces
 
 Extra = lambda x: contextlib.nullcontext()
 
@@ -225,6 +227,24 @@ def depth_anything_v2(img, res:int = 512, colored:bool = True, **kwargs):
 def unload_depth_anything_v2():
     if model_depth_anything_v2 is not None:
         model_depth_anything_v2.unload_model()
+
+model_depth_anything_v3 = None
+
+
+def depth_anything_v3(img, res:int = 512, **kwargs):
+    img, remove_pad = resize_image_with_pad(img, res)
+    global model_depth_anything_v3
+    if model_depth_anything_v3 is None:
+        with Extra(torch_handler):
+            from annotator.depth_anything_v3 import DepthAnythingV3Detector
+            model_depth_anything_v3 = DepthAnythingV3Detector(devices.get_device_for("controlnet"))
+    return remove_pad(model_depth_anything_v3(img, colored=False)), True
+
+
+def unload_depth_anything_v3():
+    if model_depth_anything_v3 is not None:
+        model_depth_anything_v3.unload_model()
+
 
 model_midas = None
 
@@ -725,48 +745,15 @@ class InsightFaceModel:
     def __init__(self, face_analysis_model_name: str = "buffalo_l"):
         self.model = None
         self.face_analysis_model_name = face_analysis_model_name
-        self.antelopev2_installed = False
-
-    def install_antelopev2(self):
-        """insightface's github release on antelopev2 model is down. Downloading
-        from huggingface mirror."""
-        from modules.modelloader import load_file_from_url
-        from modules_forge.shared import models_path
-        model_root = os.path.join(models_path, "insightface", "models", "antelopev2")
-        if not model_root:
-            os.makedirs(model_root, exist_ok=True)
-        for local_file, url in (
-            ("1k3d68.onnx", "https://huggingface.co/DIAMONIK7777/antelopev2/resolve/main/1k3d68.onnx"),
-            ("2d106det.onnx", "https://huggingface.co/DIAMONIK7777/antelopev2/resolve/main/2d106det.onnx"),
-            ("genderage.onnx", "https://huggingface.co/DIAMONIK7777/antelopev2/resolve/main/genderage.onnx"),
-            ("glintr100.onnx", "https://huggingface.co/DIAMONIK7777/antelopev2/resolve/main/glintr100.onnx"),
-            ("scrfd_10g_bnkps.onnx", "https://huggingface.co/DIAMONIK7777/antelopev2/resolve/main/scrfd_10g_bnkps.onnx"),
-        ):
-            local_path = os.path.join(model_root, local_file)
-            if not os.path.exists(local_path):
-                load_file_from_url(url, model_dir=model_root)
-        self.antelopev2_installed = True
 
     def load_model(self):
         if self.model is None:
-            from insightface.app import FaceAnalysis
-            from modules_forge.shared import models_path
-            self.model = FaceAnalysis(
-                name=self.face_analysis_model_name,
-                providers=['CUDAExecutionProvider', 'CPUExecutionProvider'],
-                root=os.path.join(models_path, "insightface"),
-            )
-            self.model.prepare(ctx_id=0, det_size=(640, 640))
+            self.model = face_analysis(self.face_analysis_model_name)
 
     def run_model(self, img: np.ndarray, **kwargs) -> Tuple[torch.Tensor, bool]:
         self.load_model()
         img = HWC3(img)
-        faces = self.model.get(img)
-        if not faces:
-            raise Exception(f"Insightface: No face found in image {i}.")
-        if len(faces) > 1:
-            print("Insightface: More than one face is detected in the image. "
-                        f"Only the first one will be used {i}.")
+        faces = find_faces(self.model, img[:, :, ::-1])
         return torch.from_numpy(faces[0].normed_embedding).unsqueeze(0), False
 
     def run_model_instant_id(
@@ -809,19 +796,10 @@ class InsightFaceModel:
 
             return out_img.astype(np.uint8)
 
-        if not self.antelopev2_installed:
-            self.install_antelopev2()
         self.load_model()
 
         img, remove_pad = resize_image_with_pad(img, res)
-        face_info = self.model.get(img)
-        if not face_info:
-            raise Exception(f"Insightface: No face found in image.")
-        if len(face_info) > 1:
-            print("Insightface: More than one face is detected in the image. "
-                  f"Only the biggest one will be used.")
-        # only use the maximum face
-        face_info = sorted(face_info, key=lambda x:(x['bbox'][2]-x['bbox'][0])*x['bbox'][3]-x['bbox'][1])[-1]
+        face_info = find_faces(self.model, img[:, :, ::-1])[0]
         if return_keypoints:
             return remove_pad(draw_kps(img, face_info['kps'])), True
         else:
@@ -845,6 +823,48 @@ def face_id_plus(img, low_vram=False, **kwargs):
     return FaceIdPlusInput(face_embed, clip_embed), False
 
 
+@contextlib.contextmanager
+def names_of_old_transformers():
+    """The hand refiner takes names from transformers that version 5 moved or dropped.
+    It only needs them while it is imported."""
+    from transformers import file_utils, modeling_utils, pytorch_utils, PretrainedConfig
+    from transformers.models.bert import modeling_bert
+
+    def gone(*args, **kwargs):
+        raise NotImplementedError("not part of this version of transformers")
+
+    class BertConfig(modeling_bert.BertConfig):
+        """It reads the attention maps, which only the plain ("eager") attention gives."""
+        @classmethod
+        def from_pretrained(cls, *args, **kwargs):
+            return super().from_pretrained(*args, attn_implementation="eager", **kwargs)
+
+    wanted = {
+        modeling_bert: {n: getattr(modeling_bert, n, gone) for n in (
+            "BertModel", "BertPreTrainedModel", "BertEmbeddings", "BertPooler", "BertIntermediate",
+            "BertOutput", "BertSelfOutput", "load_tf_weights_in_bert")} | {"BertConfig": BertConfig},
+        modeling_utils: {
+            "WEIGHTS_NAME": "pytorch_model.bin", "TF_WEIGHTS_NAME": "model.ckpt", "PretrainedConfig": PretrainedConfig,
+            "PreTrainedModel": modeling_utils.PreTrainedModel, "prune_layer": gone, "Conv1D": pytorch_utils.Conv1D,
+            "prune_linear_layer": pytorch_utils.prune_linear_layer},
+        file_utils: {"PYTORCH_PRETRAINED_BERT_CACHE": ""},
+    }
+    before = {module: dict(vars(module)) for module in wanted}
+    try:
+        for module, names in wanted.items():
+            vars(module).update(names)
+            if hasattr(module, "__all__"):
+                module.__all__ = [*module.__all__, *(n for n in names if n not in module.__all__)]
+        yield
+    finally:
+        for module, names in wanted.items():
+            for n in (*names, "__all__"):
+                if n in before[module]:
+                    setattr(module, n, before[module][n])
+                elif hasattr(module, n):
+                    delattr(module, n)
+
+
 class HandRefinerModel:
     def __init__(self):
         self.model = None
@@ -853,7 +873,9 @@ class HandRefinerModel:
     def load_model(self):
         if self.model is None:
             from annotator.annotator_path import models_path
-            from hand_refiner import MeshGraphormerDetector  # installed via hand_refiner_portable
+            ask_first_download("depth_hand_refiner", 1.37e9, os.path.exists(os.path.join(models_path, "hand_refiner", "hr16", "ControlNet-HandRefiner-pruned", "graphormer_hand_state_dict.bin")))
+            with names_of_old_transformers():
+                from hand_refiner import MeshGraphormerDetector  # installed via hand_refiner_portable
             with Extra(torch_handler):
                 self.model = MeshGraphormerDetector.from_pretrained(
                     "hr16/ControlNet-HandRefiner-pruned",

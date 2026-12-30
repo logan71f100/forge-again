@@ -4,6 +4,7 @@ import math
 from backend.misc import image_resize
 from backend import memory_management, state_dict, utils
 from backend.nn.cnets import cldm, t2i_adapter
+from backend.nn.cnets.flux import FluxControl
 from backend.patcher.base import ModelPatcher
 from backend.operations import using_forge_operations, ForgeOperations, main_stream_worker, weights_manual_cast
 
@@ -288,6 +289,7 @@ class ControlNet(ControlBase):
         self.global_average_pooling = global_average_pooling
         self.model_sampling_current = None
         self.manual_cast_dtype = manual_cast_dtype
+        self.control_kind = None        # what a union model is told that the control picture is
 
     def get_control(self, x_noisy, t, cond, batched_number):
         to = self.transformer_options
@@ -335,11 +337,13 @@ class ControlNet(ControlBase):
             wrapper_args['inner_model'] = self.control_model
             control = controlnet_model_function_wrapper(**wrapper_args)
         else:
-            control = self.control_model(x=x_noisy.to(dtype), hint=self.cond_hint.to(self.device), timesteps=timestep.float(), context=context.to(dtype), y=y)
+            control = self.control_model(x=x_noisy.to(dtype), hint=self.cond_hint.to(self.device), timesteps=timestep.float(), context=context.to(dtype), y=y,
+                                         **({} if self.control_kind is None else {'control_kind': self.control_kind}))
         return self.control_merge(None, control, control_prev, output_dtype)
 
     def copy(self):
         c = ControlNet(self.control_model, global_average_pooling=self.global_average_pooling, load_device=self.load_device, manual_cast_dtype=self.manual_cast_dtype)
+        c.control_kind = self.control_kind
         self.copy_to(c)
         return c
 
@@ -355,6 +359,75 @@ class ControlNet(ControlBase):
     def cleanup(self):
         self.model_sampling_current = None
         super().cleanup()
+
+
+class FluxControlNetPatch(ControlNet):
+    """A ControlNet for Flux and Chroma. The control picture (cond_hint_original)
+    is a latent, or pixels in 0..1 for the XLabs layout."""
+
+    mode = None                     # which kind of picture it is, for models that must be told
+    cond_scale = uncond_scale = 1.0
+
+    def get_control(self, x_noisy, t, cond, batched_number):
+        for conditioning_modifier in self.transformer_options.get('controlnet_conditioning_modifiers', []):
+            x_noisy, t, cond, batched_number = conditioning_modifier(self, x_noisy, t, cond, batched_number)
+
+        previous = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number) if self.previous_controlnet is not None else None
+        if self.strength == 0 or self.timestep_range is not None and (t[0] > self.timestep_range[0] or t[0] < self.timestep_range[1]):
+            return previous
+        options = self.transformer_options
+        parts = list(previous.parts) if previous is not None else []
+        return FluxControl(parts + [(id(self), lambda: self.run(x_noisy, t, cond, batched_number, options))])
+
+    def run(self, x_noisy, t, cond, batched_number, options):
+        dtype = self.manual_cast_dtype or self.control_model.dtype
+        B, _, H, W = x_noisy.shape
+        rows, columns = (H + 1) // 2, (W + 1) // 2
+        size = (rows * 16, columns * 16) if self.control_model.xlabs else (H, W)
+        if self.cond_hint is None or tuple(self.cond_hint.shape[2:]) != size:
+            hint = self.cond_hint_original.float()
+            if tuple(hint.shape[2:]) != size:
+                hint = torch.nn.functional.interpolate(hint, size=size, mode='bilinear')
+            if self.control_model.xlabs:
+                hint = hint[:, :3] * 2.0 - 1.0
+            self.cond_hint = hint.to(device=x_noisy.device, dtype=dtype)
+        hint = broadcast_image_to(self.cond_hint, B, batched_number)
+        if hint.shape[0] != B:
+            hint = hint.expand(B, -1, -1, -1)
+
+        y = cond.get('y', None)
+        double, single = self.control_model(
+            x=self.model_sampling_current.calculate_input(t, x_noisy).to(dtype), hint=hint, timesteps=self.model_sampling_current.timestep(t).float(),
+            context=cond['c_crossattn'].to(dtype), y=None if y is None else y.to(dtype), guidance=cond.get('guidance', None), mode=self.mode)
+
+        weight = self.weight(B, rows, columns, batched_number, options).to(x_noisy.device, dtype)
+        return [x * weight for x in double], [x * weight for x in single], self.control_model.xlabs
+
+    def weight(self, B, rows, columns, batched_number, options):
+        """Strength for each picture (or token, with a mask): shape B x (1 or tokens) x 1."""
+        per_batch = B // batched_number
+        weight = torch.full((B, 1, 1), float(self.strength))
+        for i, kind in enumerate(options.get('cond_or_uncond', [])):
+            weight[i * per_batch:(i + 1) * per_batch] *= self.cond_scale if kind == 0 else self.uncond_scale
+        frames = getattr(self, 'advanced_frame_weighting', None)
+        if frames is not None:
+            weight = weight * torch.tensor(list(frames) * batched_number, dtype=weight.dtype)[:, None, None]
+        sigma_weighting = getattr(self, 'advanced_sigma_weighting', None)
+        if sigma_weighting is not None:
+            weight = weight * torch.as_tensor(sigma_weighting(options['sigmas'])).float().cpu().flatten()[0]
+        mask = getattr(self, 'advanced_mask_weighting', None)
+        if mask is not None:
+            mask = torch.nn.functional.interpolate(mask.float().cpu(), size=(rows, columns), mode='bilinear').flatten(1)[:, :, None]
+            if mask.shape[0] not in (1, B):
+                mask = broadcast_image_to(mask, B, batched_number)
+            weight = weight * mask
+        return weight
+
+    def copy(self):
+        c = FluxControlNetPatch(self.control_model, load_device=self.load_device, manual_cast_dtype=self.manual_cast_dtype)
+        c.mode, c.cond_scale, c.uncond_scale = self.mode, self.cond_scale, self.uncond_scale
+        self.copy_to(c)
+        return c
 
 
 class ControlLoraOps(ForgeOperations):

@@ -72,6 +72,10 @@ class Script:
     create_group = True
     """If False, for alwayson scripts, a group component will not be created."""
 
+    only_for = None
+    """The kind of model this script can work with: "unet" (SD, SDXL) or "flow" (Flux, Chroma).
+    With any other kind loaded it is hidden and does not run. None means all of them."""
+
     infotext_fields = None
     """if set in ui(), this is a list of pairs of gradio component + text; the text will be used when
     parsing infotext to set the value for the component; see ui.py's txt2img_paste_fields for an example
@@ -190,6 +194,10 @@ class Script:
           - extra_network_data - list of ExtraNetworkParams for current stage
         """
         pass
+
+    def fits(self, sd_model):
+        unet = any(getattr(sd_model, kind, False) for kind in ("is_sd1", "is_sd2", "is_sdxl"))
+        return self.only_for is None or self.only_for == ("unet" if unet else "flow")
 
     def process_before_every_sampling(self, p, *args, **kwargs):
         """
@@ -707,7 +715,7 @@ class ScriptRunner:
                 continue
 
             if script.create_group:
-                with gr.Group(visible=script.alwayson) as group:
+                with gr.Group(visible=script.alwayson, elem_classes=[f"for-{script.only_for}"] if script.only_for else None) as group:
                     self.create_script_ui(script)
 
                 script.group = group
@@ -857,6 +865,8 @@ class ScriptRunner:
 
     def process_before_every_sampling(self, p, **kwargs):
         for script in self.ordered_scripts('process_before_every_sampling'):
+            if not script.fits(p.sd_model):
+                continue
             try:
                 script_args = p.script_args[script.args_from:script.args_to]
                 script.process_before_every_sampling(p, *script_args, **kwargs)
@@ -897,6 +907,8 @@ class ScriptRunner:
 
     def process_before_every_sampling(self, p, **kwargs):
         for script in self.alwayson_scripts:
+            if not script.fits(p.sd_model):
+                continue
             try:
                 script_args = p.script_args[script.args_from:script.args_to]
                 script.process_before_every_sampling(p, *script_args, **kwargs)

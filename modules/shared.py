@@ -3,7 +3,7 @@ import sys
 
 import gradio as gr
 
-from modules import shared_cmd_options, shared_gradio_themes, options, shared_items, sd_models_types
+from modules import shared_cmd_options, options, shared_items, sd_models_types
 from modules.paths_internal import models_path, script_path, data_path, sd_configs_path, sd_default_config, sd_model_file, default_sd_model_file, extensions_dir, extensions_builtin_dir  # noqa: F401
 from modules import util
 from typing import TYPE_CHECKING
@@ -68,7 +68,7 @@ clip_model = None
 
 progress_print_out = sys.stdout
 
-gradio_theme = gr.themes.Base()
+gradio_theme = None     # extensions hand it to gr.Blocks(theme=...), which ignores it
 
 total_tqdm: 'shared_total_tqdm.TotalTQDM' = None
 
@@ -84,8 +84,6 @@ html_path = util.html_path
 html = util.html
 walk_files = util.walk_files
 ldm_print = util.ldm_print
-
-reload_gradio_theme = shared_gradio_themes.reload_gradio_theme
 
 list_checkpoint_tiles = shared_items.list_checkpoint_tiles
 refresh_checkpoints = shared_items.refresh_checkpoints

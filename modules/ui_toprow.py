@@ -1,6 +1,6 @@
 import gradio as gr
 
-from modules import shared, ui_prompt_styles
+from modules import call_queue, progress, shared, ui_prompt_styles
 import modules.images
 
 from modules.ui_components import ToolButton
@@ -81,9 +81,7 @@ class Toprow:
         with gr.Column(elem_id=f"{self.id_part}_prompt_container", elem_classes=["prompt-container-compact"] if self.is_compact else [], scale=6):
             with gr.Row(elem_id=f"{self.id_part}_prompt_row", elem_classes=["prompt-row"]):
                 self.prompt = gr.Textbox(label="Prompt", elem_id=f"{self.id_part}_prompt", show_label=False, lines=3, placeholder="Prompt\n(Press Ctrl+Enter to generate, Alt+Enter to skip, Esc to interrupt)", elem_classes=["prompt"], value='')
-                # dragdrop.js feeds a dropped image into this component's file input to read
-                # its infotext. gradio 6 does not mount visible=False components, so it must be
-                # created visible and CSS-hidden (same bridge pattern as the token buttons).
+                # The page puts an image dropped on the prompt in here, to read its infotext.
                 self.prompt_img = gr.File(label="", elem_id=f"{self.id_part}_prompt_image", file_count="single", type="binary", visible=True, elem_classes=["webui-hidden-mounted"])
 
             with gr.Row(elem_id=f"{self.id_part}_neg_prompt_row", elem_classes=["prompt-row"]):
@@ -112,9 +110,21 @@ class Toprow:
                 else:
                     shared.state.interrupt()
 
-            self.skip.click(fn=shared.state.skip)
-            self.interrupt.click(fn=interrupt_function, _js='function(){ showSubmitInterruptingPlaceholder("' + self.id_part + '"); }')
-            self.interrupting.click(fn=interrupt_function)
+            # The page says which picture it means: another one may be running
+            # while this one waits. Without a name, the running one is meant.
+            def stop_this(id_task):
+                call_queue.stop_run(id_task, interrupt_function) if id_task else interrupt_function()
+
+            def skip_this(id_task):
+                if not id_task or id_task == progress.current_task:
+                    shared.state.skip()
+                else:
+                    gr.Info("This picture is still waiting for its turn.")
+
+            which = f'[currentTask("{self.id_part}")]'
+            self.skip.click(fn=skip_this, inputs=[self.skip], _js=f'function(){{ return {which}; }}')
+            self.interrupt.click(fn=stop_this, inputs=[self.interrupt], _js=f'function(){{ showSubmitInterruptingPlaceholder("{self.id_part}"); return {which}; }}')
+            self.interrupting.click(fn=stop_this, inputs=[self.interrupting], _js=f'function(){{ return {which}; }}')
 
     def create_tools_row(self):
         with gr.Row(elem_id=f"{self.id_part}_tools"):
@@ -128,17 +138,9 @@ class Toprow:
                 self.button_interrogate = ToolButton('📎', tooltip='Interrogate CLIP - use CLIP neural network to create a text describing the image, and put it into the prompt field', elem_id="interrogate")
                 self.button_deepbooru = ToolButton('📦', tooltip='Interrogate DeepBooru - use DeepBooru neural network to create a text describing the image, and put it into the prompt field', elem_id="deepbooru")
 
-            # visible=False would be UNMOUNTED under gradio 6 -- the restore
-            # feature (and the watchdog's missed-result recovery, which clicks
-            # this button) needs it in the DOM. Mounted CSS-hidden instead;
-            # showRestoreProgressButton() overrides with inline !important.
             self.restore_progress_button = ToolButton(value=restore_progress_symbol, elem_id=f"{self.id_part}_restore_progress", visible=True, elem_classes=["webui-hidden-mounted"], tooltip="Restore progress")
 
-            # token-counters.js relocates the counters onto the prompt boxes and clicks the
-            # buttons to refresh them. gradio 6 does not mount visible=False components, so
-            # all four must be created visible; the counters start CSS-hidden (style.css
-            # .block.token-counter) until toggleTokenCountingVisibility shows them, and the
-            # buttons stay permanently CSS-hidden via webui-hidden-mounted.
+            # The page clicks the buttons to refresh the counters.
             self.token_counter = gr.HTML(value="<span>0/75</span>", elem_id=f"{self.id_part}_token_counter", elem_classes=["token-counter"], visible=True)
             self.token_button = gr.Button(visible=True, elem_classes=['webui-hidden-mounted'], elem_id=f"{self.id_part}_token_button")
             self.negative_token_counter = gr.HTML(value="<span>0/75</span>", elem_id=f"{self.id_part}_negative_token_counter", elem_classes=["token-counter"], visible=True)

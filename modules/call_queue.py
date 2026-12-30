@@ -4,6 +4,8 @@ import html
 import time
 import traceback
 
+import gradio as gr
+
 from modules_forge import main_thread
 from modules import shared, progress, errors, devices, fifo_lock, profiling
 
@@ -31,21 +33,41 @@ def wrap_gradio_gpu_call(func, extra_outputs=None):
         else:
             id_task = None
 
-        with queue_lock:
-            shared.state.begin(job=id_task)
-            progress.start_task(id_task)
-
+        try:
+            if not queue_lock.acquire(name=id_task):
+                raise progress.Cancelled
             try:
+                shared.state.begin(job=id_task)
+                progress.start_task(id_task)
                 res = func(*args, **kwargs)
                 progress.record_results(id_task, res)
+                shared.state.end()
             finally:
+                # before the next one gets its turn: these belong to all of them
+                clear_state()
                 progress.finish_task(id_task)
-
-            shared.state.end()
+                queue_lock.release()
+        except progress.Cancelled:
+            progress.finish_task(id_task)
+            raise
 
         return res
 
-    return wrap_gradio_call(f, extra_outputs=extra_outputs, add_stats=True)
+    return wrap_gradio_call_no_job(f, extra_outputs, add_stats=True)
+
+
+def stop_run(id_task, now):
+    """Stop this picture only: `now()` if it is being made, out of the line if it is waiting."""
+    if not progress.if_running(id_task, now):
+        queue_lock.leave(id_task)
+
+
+def clear_state():
+    shared.state.skipped = False
+    shared.state.interrupted = False
+    shared.state.stopping_generation = False
+    shared.state.job_count = 0
+    shared.state.job = ""
 
 
 def wrap_gradio_call(func, extra_outputs=None, add_stats=False):
@@ -54,11 +76,7 @@ def wrap_gradio_call(func, extra_outputs=None, add_stats=False):
         try:
             res = func(*args, **kwargs)
         finally:
-            shared.state.skipped = False
-            shared.state.interrupted = False
-            shared.state.stopping_generation = False
-            shared.state.job_count = 0
-            shared.state.job = ""
+            clear_state()
         return res
 
     return wrap_gradio_call_no_job(f, extra_outputs, add_stats)
@@ -74,6 +92,9 @@ def wrap_gradio_call_no_job(func, extra_outputs=None, add_stats=False):
 
         try:
             res = list(func(*args, **kwargs))
+        except progress.Cancelled:
+            # nothing was made: what the page shows stays as it is
+            return tuple(gr.skip() for _ in [*(extra_outputs_array or [None, '']), None])
         except Exception as e:
             if main_thread.last_exception is not None:
                 e = main_thread.last_exception
@@ -88,7 +109,7 @@ def wrap_gradio_call_no_job(func, extra_outputs=None, add_stats=False):
             # append a plain-language hint for recognizable errors (e.g. an SD 1.5
             # ControlNet used with an SDXL checkpoint) so users get a fix, not
             # just a raw exception. When the error is attributable to a specific
-            # control, data-field carries its selector for errorHighlight.js to
+            # control, data-field carries its selector for the page to
             # outline and scroll into view (issue #6).
             from modules import error_tips
             tip, field = error_tips.tip_and_field_for(error_message)

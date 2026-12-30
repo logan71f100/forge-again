@@ -1,10 +1,10 @@
 import re
 import numpy as np
 
-from modules import scripts, shared
+from modules import scripts
 
 try:
-    from lib_controlnet.global_state import update_controlnet_filenames, cn_models_names, get_preprocessor_names
+    from lib_controlnet.global_state import update_controlnet_filenames, get_all_controlnet_names, get_all_preprocessor_names
     from lib_controlnet.external_code import ResizeMode, ControlMode
 
 except (ImportError, NameError):
@@ -335,13 +335,9 @@ def add_axis_options(xyz_grid):
     def identity(x):
         return x
  
-    def enable_script_control():
-        shared.opts.data["control_net_allow_script_control"] = True
-
     def apply_field(field):
         @debug_info
         def apply_field_(p, x, xs):
-            enable_script_control()
             setattr(p, field, x)
 
         return apply_field_
@@ -399,7 +395,7 @@ def add_axis_options(xyz_grid):
 
     def choices_model():
         update_controlnet_filenames()
-        return list(cn_models_names.values())
+        return get_all_controlnet_names()
 
     def choices_control_mode():
         return [e.value for e in ControlMode]
@@ -408,7 +404,7 @@ def add_axis_options(xyz_grid):
         return [e.value for e in ResizeMode]
 
     def choices_preprocessor():
-        return list(get_preprocessor_names())
+        return get_all_preprocessor_names()
 
     def make_excluded_list():
         pattern = re.compile(r"\[(\w+)\]")

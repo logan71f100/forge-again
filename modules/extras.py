@@ -18,7 +18,8 @@ def run_pnginfo(image):
         return '', '', ''
 
     geninfo, items = images.read_info_from_image(image)
-    items = {**{'parameters': geninfo}, **items}
+    if geninfo:
+        items = {'parameters': geninfo, **items}
 
     info = ''
     for key, text in items.items():
@@ -31,7 +32,7 @@ def run_pnginfo(image):
 
     if len(info) == 0:
         message = "Nothing found in the image."
-        info = f"<div><p>{message}<p></div>"
+        info = f"<div><p>{message}</p></div>"
 
     return '', geninfo, info
 

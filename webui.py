@@ -15,6 +15,9 @@ from modules_forge.initialization import initialize_forge
 from modules_forge import main_thread
 
 
+from modules_forge.fastui import use_own_controls
+use_own_controls()
+
 startup_timer = timer.startup_timer
 startup_timer.record("launcher")
 
@@ -52,10 +55,10 @@ def api_only_worker():
 
     app = FastAPI(exception_handlers={Exception: _handle_exception})
     initialize_util.setup_middleware(app)
-    api = create_api(app)
 
     from modules import script_callbacks
-    script_callbacks.before_ui_callback()
+    script_callbacks.before_ui_callback()       # first: the API reads the scripts' default settings
+    api = create_api(app)
     script_callbacks.app_started_callback(None, app)
 
     print(f"Startup time: {startup_timer.summary()}.")
@@ -84,23 +87,6 @@ def webui_worker():
         shared.demo = ui.create_ui()
         startup_timer.record("create ui")
 
-        if not cmd_opts.no_gradio_queue:
-            # queue()'s FIRST positional is status_update_rate, not max_size --
-            # so the inherited `queue(64)` silently set live_updates=False and
-            # broadcast queue estimations only every 64s, while leaving max_size
-            # unlimited. Spell the intent out.
-            shared.demo.queue(
-                status_update_rate="auto",   # 1s estimations, as intended
-                max_size=64,                 # what queue(64) was meant to do
-                default_concurrency_limit=1,
-            )
-            # Any value other than gradio's sentinel 40 makes it allocate a
-            # DEDICATED CapacityLimiter for UI events; at 40 they share the
-            # process-wide anyio pool with every sync FastAPI route (progress
-            # polling, the API, our own /internal endpoints), so a burst of UI
-            # events could starve them. 8 is ample for a single-user app.
-            shared.demo.max_threads = 8
-
         gradio_auth_creds = list(initialize_util.get_gradio_auth_creds()) or None
 
         auto_launch_browser = False
@@ -110,19 +96,8 @@ def webui_worker():
             elif shared.opts.auto_launch_browser == "Local":
                 auto_launch_browser = not cmd_opts.webui_is_non_local
 
-        from modules_forge.forge_canvas.canvas import canvas_js_root_path
-
-        # gradio 6 server-side rendering. OPT-IN (SD_WEBUI_SSR=1) — measured to be
-        # a net negative for localhost: it shrinks the initial payload (5.8MB ->
-        # ~100KB) which only helps over a slow REMOTE link, and on Forge's slow
-        # cold boot gradio's 30s node-verify times out and silently falls back to
-        # client render anyway, just wasting ~30s. Only worth it for LAN/remote
-        # access. Node is bootstrapped by prepare_node() when this is set.
-        _bundled_node = os.path.join(os.path.dirname(__file__), "node",
-                                     "node.exe" if os.name == "nt" else "bin/node")
-        _ssr_enabled = os.getenv("SD_WEBUI_SSR") == "1" and os.path.isfile(_bundled_node)
-        if _ssr_enabled:
-            os.environ.setdefault("GRADIO_NODE_PATH", _bundled_node)
+        from modules.paths_internal import data_path
+        asked_for = [p for p in cmd_opts.gradio_allowed_path if os.path.abspath(p) != os.path.abspath(data_path)]
 
         app, local_url, share_url = shared.demo.launch(
             share=cmd_opts.share,
@@ -131,12 +106,12 @@ def webui_worker():
             ssl_keyfile=cmd_opts.tls_keyfile,
             ssl_certfile=cmd_opts.tls_certfile,
             ssl_verify=cmd_opts.disable_tls_verify,
-            debug=cmd_opts.gradio_debug,
             auth=gradio_auth_creds,
             inbrowser=auto_launch_browser,
             prevent_thread_lock=True,
-            ssr_mode=_ssr_enabled,
-            allowed_paths=cmd_opts.gradio_allowed_path + [canvas_js_root_path],
+            allowed_paths=asked_for,
+            program_paths=[data_path, os.path.dirname(os.path.abspath(__file__))],
+            forge=True,
             app_kwargs={
                 "docs_url": "/docs",
                 "redoc_url": "/redoc",
@@ -145,15 +120,7 @@ def webui_worker():
             root_path=f"/{cmd_opts.subpath}" if cmd_opts.subpath else "",
         )
 
-        startup_timer.record("gradio launch")
-
-        # gradio uses a very open CORS policy via app.user_middleware, which makes it possible for
-        # an attacker to trick the user into opening a malicious HTML page, which makes a request to the
-        # running web ui and do whatever the attacker wants, including installing an extension and
-        # running its code. We disable this here. Suggested by RyotaK.
-        # gradio 6 names its class CustomCORSMiddleware: it reflects ANY origin, with credentials,
-        # whenever the Host header is not localhost -- i.e. on every --listen install reached by IP.
-        app.user_middleware = [x for x in app.user_middleware if x.cls.__name__ not in ('CORSMiddleware', 'CustomCORSMiddleware')]
+        startup_timer.record("start web server")
 
         initialize_util.setup_middleware(app)
 
@@ -169,6 +136,10 @@ def webui_worker():
 
         with startup_timer.subcategory("app_started_callback"):
             script_callbacks.app_started_callback(shared.demo, app)
+
+        from modules_forge.fastui.server import setup as setup_fastui
+        setup_fastui(shared.demo, app)
+        startup_timer.record("fastui")
 
         timer.startup_record = startup_timer.dump()
         print(f"Startup time: {startup_timer.summary()}.")

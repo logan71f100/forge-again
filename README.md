@@ -3,9 +3,8 @@
 [![Release](https://img.shields.io/github/v/release/logan71f100/forge-again)](https://github.com/logan71f100/forge-again/releases/latest)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE.txt)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)
-![Gradio 6.34](https://img.shields.io/badge/gradio-6.34-blue.svg)
 
-A modernized fork of [Stable Diffusion WebUI Forge](https://github.com/lllyasviel/stable-diffusion-webui-forge), ported to the current Python/Gradio/HF ecosystem and packaged to be deployable from a single script. Like the original Forge, this project targets **lower-end, VRAM-constrained hardware**: memory management is tuned so that big models (including Flux) run well on consumer cards — quantized GGUF checkpoints, automatic CPU-swap for weights that don't fit, hardware-aware low-bits storage, and a per-run inference reserve that adapts to your card and resolution instead of assuming a datacenter GPU.
+A modernized fork of [Stable Diffusion WebUI Forge](https://github.com/lllyasviel/stable-diffusion-webui-forge), ported to the current Python and Hugging Face libraries, with a web UI of its own, and packaged to be deployable from a single script. Like the original Forge, this project targets **lower-end, VRAM-constrained hardware**: memory management is tuned so that big models (including Flux) run well on consumer cards — quantized GGUF checkpoints, automatic CPU-swap for weights that don't fit, hardware-aware low-bits storage, and a per-run inference reserve that adapts to your card and resolution instead of assuming a datacenter GPU.
 
 ## Screenshots
 
@@ -24,17 +23,17 @@ Everything upstream Forge / A1111 does — txt2img, img2img, inpainting/outpaint
 
 ## What's different from upstream Forge
 
-- **Gradio 6** (upstream: 4.40) — the whole UI ported: static-file routes, event semantics, mount-on-demand DOM, component strictness, theming. Includes a compatibility layer (`modules/gradio_extensions.py`) restoring gradio-4 tolerances that extensions rely on.
+- **Its own web UI, without Gradio** (upstream: Gradio 4.40). The page is served by Forge itself: it opens quickly, a click on a control stays in the browser unless the server is needed, pictures are sent once, and a lost connection or a server restart picks up where it left off. Scripts and extensions still write `import gradio as gr` to declare their controls; Forge answers to that name (`modules_forge/fastui/`).
 - **Modern stack**: Python 3.12, torch 2.13 (cu126), transformers 5, numpy 2, Pillow 12, diffusers 0.43.
 - **Self-bootstrapping**: `start.bat` downloads a portable Python, builds the venv, installs everything, and launches — a fresh clone needs no system Python and no manual setup. Re-runs are idempotent.
 - **Per-mode UI system** (`sd` / `xl` / `flux`): one click switches checkpoint, VAE/text-encoder modules, UI defaults, and prompt presets — **in place, without restarting** the server.
-- **Lazy-built tabs** for faster startup and lighter pages.
-- **Background-tab reliability.** Browsers pause `requestAnimationFrame` entirely in a hidden tab, and gradio's client awaits it on the submit path — so a generation could sit unstarted until you looked at the tab again. Timing that has to be correct runs off a Worker clock instead, which browsers don't throttle. On top of that: a submit that never starts raises a warning with a Retry button rather than a dead progress bar, and a page that has lost track of a run still in progress re-attaches to it and collects the image.
+- **Tabs built when they are first opened**, for a faster start and a lighter page.
+- **Runs survive the page.** A generation belongs to the server, not to the browser tab: refresh the page, lose the network or leave the tab in the background, and the picture is still there when you come back.
 - **Failures explain themselves.** Recognizable errors map to a plain-language tip that highlights the control at fault, and per-run hints (a flash-LoRA at the wrong CFG, a reserve that had to be clipped) appear under the image. Both are registries — `modules/error_tips.py` and `modules/generation_hints.py` — so a new case is one `register_tip()` / `@rule` away rather than a change to the generation path.
 - **Hardware-aware "Diffusion in Low Bits"**: on *Automatic*, the loader consults your GPU at model load — if the fp16 weights can't fit in VRAM and the platform supports it (NVIDIA), it stores the model in float8 automatically; models that fit stay at full quality. Pre-quantized checkpoints (GGUF/nf4/fp4) always keep their native format — a conflicting manual low-bits selection is ignored instead of crashing — and LoRAs on GGUF quant types that can't be re-quantized (e.g. Q6_K) fall back to online fp16 LoRA automatically instead of erroring.
-- **Included extensions** (see credits): Replacer (with a gradio-6 UI rework, per-mode prompt-chip presets editable in Settings, batch modes) and Segment Anything (transformers-5 compatible).
-- **Session memory**: **↺ Restore session** at the top of the page puts back the settings and prompts from your last session — every tab you used, plus the quicksettings (checkpoint, VAE/text encoders, clip skip) — and named **profiles** save a state you can re-apply across all tabs later. Saving happens by itself as you work, and a page you haven't touched never overwrites a stored session. (Shipped by the assistant extension; the chat itself always starts fresh.)
-- **AI assistant extension**: a chat panel that can read and drive the whole UI (set any control, run generations, judge results) through a local vision LLM served by [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`. **Works out of the box**: a patched `llama-server` build (Windows/CUDA, with the `/sleep` + `/wake` endpoints that let the LLM free its VRAM while Forge generates) is bundled in `forge-llm/`, and the vision model (Qwen3-VL-30B, ~18 GB) **downloads automatically on first launch** to `models/llm/`. Set `FORGE_NO_LLM=1` before launching to skip that download if you don't want the assistant. Everything — provider, model, task guidance, all paths — is configurable under Settings → AI Assistant; you can point it at a different GGUF, your own `llama-server`, or the Claude API instead. On Linux/macOS the launcher **builds the patched server automatically on first run** (needs `git`, `cmake` and a C compiler; skipped gracefully if absent) — CUDA on NVIDIA, Vulkan on AMD, Metal on macOS. Verified on an AMD iGPU: the Vulkan build serves completions and the `/sleep`+`/wake` hibernate cycle preserves the KV cache. The **source patch and build instructions remain in [`forge-llm/patches/`](forge-llm/patches)** if you'd rather build manually or audit what the bundled Windows binary does.
+- **Included extensions** (see credits): Replacer (with per-mode prompt-chip presets editable in Settings, batch modes) and Segment Anything (transformers-5 compatible).
+- **Session memory**: the page remembers its settings by itself. A refresh or a restarted server changes nothing on screen, and in a new window **Restore last session** puts back what you had. **Presets** at the top of the page save the current settings under a name; profiles from earlier versions are listed there too.
+- **AI assistant extension**: a chat panel that can read and drive the whole UI (set any control, run generations, judge results) through a local vision LLM served by [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`. **Works out of the box**: a patched `llama-server` build (Windows/CUDA, with the `/sleep` + `/wake` endpoints that let the LLM free its VRAM while Forge generates) is bundled in `forge-llm/`, and the vision model (Qwen3.8 9B, ~7.5 GB) **downloads automatically on first launch** to `models/llm/`. Set `FORGE_NO_LLM=1` before launching to skip that download if you don't want the assistant. Everything — provider, model, task guidance, all paths — is configurable under Settings → AI Assistant; you can point it at a different GGUF, your own `llama-server`, or the Claude API instead. On Linux/macOS the launcher **builds the patched server automatically on first run** (needs `git`, `cmake` and a C compiler; skipped gracefully if absent) — CUDA on NVIDIA, Vulkan on AMD, Metal on macOS. Verified on an AMD iGPU: the Vulkan build serves completions and the `/sleep`+`/wake` hibernate cycle preserves the KV cache. The **source patch and build instructions remain in [`forge-llm/patches/`](forge-llm/patches)** if you'd rather build manually or audit what the bundled Windows binary does.
 
 ## Performance
 
@@ -43,8 +42,8 @@ See [docs/performance.md](docs/performance.md) for what makes generation faster 
 ## Requirements
 
 - **Windows 10/11** (tested — this is the development platform), **Linux x86_64**, or **macOS** (best-effort, untested). Each has its own single self-contained launcher; the bootstrap uses `curl` and `tar`, built into Windows 10+ and standard on Linux/macOS.
-- **NVIDIA or AMD GPU**. NVIDIA (Windows/Linux) installs the PyTorch CUDA 12.6 wheels; AMD (Linux) is auto-detected and installs the ROCm 7.1 wheels — no system ROCm needed, the wheels bundle their runtime. Developed and verified on 11 GB-class NVIDIA hardware and on an AMD Strix Point iGPU. Everything (including flux and the AI assistant's 30B model) runs on 11 GB via offloading and VRAM-hibernate, just slower — more VRAM helps. macOS uses PyTorch's MPS backend (untested).
-- Disk: ~12 GB for Python + dependencies, plus your Stable Diffusion checkpoints. The AI assistant downloads its ~18 GB vision model on first launch (skip with `FORGE_NO_LLM=1`); the bundled `llama-server` adds only ~75 MB (its CUDA math libs come from the PyTorch install). Point the assistant at a smaller GGUF in Settings for faster replies on limited VRAM.
+- **NVIDIA or AMD GPU**. NVIDIA (Windows/Linux) installs the PyTorch CUDA 12.6 wheels; AMD (Linux) is auto-detected and installs the ROCm 7.1 wheels — no system ROCm needed, the wheels bundle their runtime. Developed and verified on 11 GB-class NVIDIA hardware and on an AMD Strix Point iGPU. Everything (including flux and the AI assistant's 9B vision model) runs on 11 GB via offloading and VRAM-hibernate, just slower — more VRAM helps. macOS uses PyTorch's MPS backend (untested).
+- Disk: ~12 GB for Python + dependencies, plus your Stable Diffusion checkpoints. The AI assistant downloads its ~7.5 GB vision model on first launch (skip with `FORGE_NO_LLM=1`); the bundled `llama-server` adds only ~75 MB (its CUDA math libs come from the PyTorch install). Point the assistant at a smaller GGUF in Settings for faster replies on limited VRAM.
 
 ## Quick start
 
@@ -92,7 +91,7 @@ start.bat            # Windows        (optionally: start.bat sd|xl|flux)
 docker compose up -d # Docker         (any host with the NVIDIA Container Toolkit)
 ```
 
-Each **native** launcher is fully self-contained: on first run it downloads a portable Python 3.12 (and, on Windows, a portable git if you don't have one), builds the venv, installs PyTorch and all dependencies (several GB), downloads the AI assistant's vision model (~18 GB, unless `FORGE_NO_LLM=1`), then starts the UI listening on `http://0.0.0.0:7860` (`--listen` is default; set `FORGE_PORT` to change the port, `FORGE_MODELS_DIR` to use an external models folder — default is `.\models`, and the LLM lands in `<models>\llm\`). A browser opens automatically (`FORGE_NO_BROWSER=1` to suppress). Re-runs skip completed steps and start in seconds. The **Docker** image works differently — dependencies are baked in at build time, so the container starts in ~30 s with no bootstrap; see [docs/install-docker.md](docs/install-docker.md).
+Each **native** launcher is fully self-contained: on first run it downloads a portable Python 3.12 (and, on Windows, a portable git if you don't have one), builds the venv, installs PyTorch and all dependencies (several GB), downloads the AI assistant's vision model (~7.5 GB, unless `FORGE_NO_LLM=1`), then starts the UI listening on `http://0.0.0.0:7860` (`--listen` is default; set `FORGE_PORT` to change the port, `FORGE_MODELS_DIR` to use an external models folder — default is `.\models`, and the LLM lands in `<models>\llm\`). A browser opens automatically (`FORGE_NO_BROWSER=1` to suppress). Re-runs skip completed steps and start in seconds. The **Docker** image works differently — dependencies are baked in at build time, so the container starts in ~30 s with no bootstrap; see [docs/install-docker.md](docs/install-docker.md).
 
 You still supply your own Stable Diffusion checkpoints — those are not downloaded for you.
 **[docs/first-models.md](docs/first-models.md) walks one complete working setup through step by
@@ -136,7 +135,6 @@ Commonly useful extras (`venv\Scripts\python.exe launch.py --help` lists everyth
 
 | argument | effect |
 |---|---|
-| `--share` | public gradio.live tunnel URL |
 | `--gradio-auth user:pass` | password-protect the UI |
 | `--api-auth user:pass` | password-protect the API |
 | `--device-id 1` | pick a specific GPU |
@@ -165,9 +163,9 @@ Note: xformers is deliberately not used — PyTorch's built-in SDPA (flash + mem
 
 ### Included extensions
 
-Both are included at a pinned upstream commit so their authors can see exactly what was taken; changes on top are limited to compatibility with this fork's newer stack (Gradio 6 / transformers 5). They remain the work of their authors — if you are one of them and would like your component handled differently, please open an issue.
+Both are included at a pinned upstream commit so their authors can see exactly what was taken; changes on top are limited to compatibility with this fork's newer stack (its own UI, transformers 5). They remain the work of their authors — if you are one of them and would like your component handled differently, please open an issue.
 
-- **[light-and-ray / sd-webui-replacer](https://github.com/light-and-ray/sd-webui-replacer)** — folded at upstream [`aa46106`](https://github.com/light-and-ray/sd-webui-replacer/commit/aa46106) (upstream head at the time), plus a Gradio 6 UI rework and per-mode prompt-chip presets.
+- **[light-and-ray / sd-webui-replacer](https://github.com/light-and-ray/sd-webui-replacer)** — folded at upstream [`aa46106`](https://github.com/light-and-ray/sd-webui-replacer/commit/aa46106) (upstream head at the time), plus changes to its UI and per-mode prompt-chip presets.
 - **[continue-revolution / sd-webui-segment-anything](https://github.com/continue-revolution/sd-webui-segment-anything)** — folded at upstream [`982138c`](https://github.com/continue-revolution/sd-webui-segment-anything/commit/982138c) (upstream head at the time), plus transformers 5 compatibility fixes for its bundled GroundingDINO.
 
 ### Bundled components (via Forge / A1111)
@@ -189,11 +187,11 @@ Licenses for borrowed code can be found in the **Settings → Licenses** screen,
 
 ## Documentation
 
-General usage is documented in the [A1111 wiki](https://github.com/AUTOMATIC1111/stable-diffusion-webui/wiki) — most of it applies unchanged. Fork-specific internals (the gradio 6 port notes and compatibility layer) are described in [PORTING.md](PORTING.md) and in code comments marked with the gradio version they work around.
+General usage is documented in the [A1111 wiki](https://github.com/AUTOMATIC1111/stable-diffusion-webui/wiki) — most of it applies unchanged. Fork-specific internals (how the UI works, and what changed for transformers 5) are described in [PORTING.md](PORTING.md).
 
 ## Contributing
 
-Issues and pull requests are welcome. If something renders wrong or crashes, include a screenshot and the console traceback — nearly every gradio-6 issue fixed in this fork was found that way.
+Issues and pull requests are welcome. If something renders wrong or crashes, include a screenshot and the console traceback — that is how most problems in this fork were found.
 
 ## License
 

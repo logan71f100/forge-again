@@ -13,6 +13,8 @@ class PerturbedAttentionGuidanceForForge(scripts.Script):
     attenuated_scale = 3.0
     doPAG = True
 
+    only_for = "unet"
+
     def title(self):
         return "PerturbedAttentionGuidance Integrated"
 

@@ -10,7 +10,7 @@ from replacer.options import (EXT_NAME, getSaveDir, getDetectionPromptExamples,
     getDetectionPromptExamplesNumber, getPositivePromptExamplesNumber, getNegativePromptExamplesNumber
 )
 from replacer.extensions import replacer_extensions
-from replacer.ui.make_advanced_options import makeAdvancedOptions
+from replacer.ui.make_advanced_options import followMode, makeAdvancedOptions
 from replacer.ui.make_hiresfix_options import makeHiresFixOptions
 from replacer.ui.tools_ui import ( update_mask_brush_color, get_current_image, unloadModels, AttrDict,
     getSubmitJsFunction, sendBackToReplacer, IS_WEBUI_1_8, OutputPanelWatcher, ui_toprow,
@@ -20,18 +20,29 @@ from replacer.tools import Pause
 import json as _json
 
 
-def _makeExampleChips(examples, target_elem_id, elem_id):
+def _makeExampleChips(getExamples, target_elem_id, elem_id, isDedicatedPage):
     """Clickable example chips that REPLACE the target prompt field's content.
 
     Replaces gr.Examples here: gradio 6's Dataset renders text samples as blank
     buttons (empty spans holding ~180px of space). One full-width button per
-    example so the whole text is readable (buttons wrap via CSS)."""
+    example so the whole text is readable (buttons wrap via CSS). Each mode has its
+    own examples, so a button gives what is written on it now. An empty prompt means
+    the first example, so the field's placeholder follows too."""
     with gr.Column(elem_id=elem_id, elem_classes=["replacer-example-chips"], min_width=0):
-        for ex in examples:
-            js = ("() => {var t=document.querySelector('#" + target_elem_id + " textarea');"
-                  " if(t){t.value=" + _json.dumps(ex) + ";"
+        atStart = getExamples()
+        for i in range(max(len(atStart), 3)):       # another mode can have more of them
+            chip_id = f"{elem_id}_{i}"
+            js = ("() => {var t=document.querySelector('#" + target_elem_id + " textarea'),"
+                  " b=document.getElementById(" + _json.dumps(chip_id) + ");"
+                  " if(t && b){t.value=b.textContent.trim();"
                   " t.dispatchEvent(new Event('input',{bubbles:true}));}}")
-            gr.Button(ex, size="sm", min_width=0).click(fn=None, js=js)
+            chip = gr.Button(atStart[i] if i < len(atStart) else "", visible=i < len(atStart), size="sm", min_width=0, elem_id=chip_id)
+            chip.click(fn=None, js=js)
+
+            def now(i=i):
+                examples = getExamples()
+                return gr.update(value=examples[i], visible=True) if i < len(examples) else gr.update(visible=False)
+            followMode(chip, now, isDedicatedPage)
 
 
 def getTabUI(comp: AttrDict, isDedicatedPage: bool):
@@ -60,9 +71,11 @@ def getTabUI(comp: AttrDict, isDedicatedPage: bool):
                                         placeholder=placeholder,
                                         elem_id="replacer_detectionPrompt")
 
+                    followMode(comp.detectionPrompt, lambda: gr.update(placeholder=getDetectionPromptExamples()[0]), isDedicatedPage)
+
                     if getDetectionPromptExamplesNumber() > 0:
-                        _makeExampleChips(getDetectionPromptExamples(),
-                            "replacer_detectionPrompt", "replacer_detectionPrompt_examples")
+                        _makeExampleChips(getDetectionPromptExamples,
+                            "replacer_detectionPrompt", "replacer_detectionPrompt_examples", isDedicatedPage)
 
                 with gr.Row():
                     placeholder = None
@@ -76,9 +89,11 @@ def getTabUI(comp: AttrDict, isDedicatedPage: bool):
                                         placeholder=placeholder,
                                         elem_id="replacer_positivePrompt")
 
+                    followMode(comp.positivePrompt, lambda: gr.update(placeholder=getPositivePromptExamples()[0] if useFirstPositivePromptFromExamples() else None), isDedicatedPage)
+
                     if getPositivePromptExamplesNumber() > 0:
-                        _makeExampleChips(getPositivePromptExamples(),
-                            "replacer_positivePrompt", "replacer_positivePrompt_examples")
+                        _makeExampleChips(getPositivePromptExamples,
+                            "replacer_positivePrompt", "replacer_positivePrompt_examples", isDedicatedPage)
 
                 with gr.Row():
                     placeholder = None
@@ -92,9 +107,11 @@ def getTabUI(comp: AttrDict, isDedicatedPage: bool):
                                         placeholder=placeholder,
                                         elem_id="replacer_negativePrompt")
 
+                    followMode(comp.negativePrompt, lambda: gr.update(placeholder=getNegativePromptExamples()[0] if useFirstNegativePromptFromExamples() else None), isDedicatedPage)
+
                     if getNegativePromptExamplesNumber() > 0:
-                        _makeExampleChips(getNegativePromptExamples(),
-                            "replacer_negativePrompt", "replacer_negativePrompt_examples")
+                        _makeExampleChips(getNegativePromptExamples,
+                            "replacer_negativePrompt", "replacer_negativePrompt_examples", isDedicatedPage)
 
                 if ui_toprow:
                     toprow = ui_toprow.Toprow(is_compact=True, is_img2img=False, id_part='replacer')
@@ -195,7 +212,7 @@ def getTabUI(comp: AttrDict, isDedicatedPage: bool):
 
 
                 with gr.Row():
-                    makeHiresFixOptions(comp)
+                    makeHiresFixOptions(comp, isDedicatedPage)
 
                 comp.pause_button = gr.Button(
                     '-',

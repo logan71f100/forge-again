@@ -123,10 +123,7 @@ class InputAccordionImpl(gr.Checkbox):
         kwargs_checkbox = {
             **kwargs,
             "elem_id": f"{self.accordion_id}-checkbox",
-            # gradio 6 does not mount visible=False components in the DOM, but
-            # inputAccordion.js must find this checkbox to mirror the accordion's
-            # open state into it (Hires fix / Refiner enable toggles). Mount it
-            # CSS-hidden instead (same pattern as the other JS-bridge elements).
+            # The page mirrors the accordion's open state into this checkbox (Hires fix / Refiner).
             "visible": True,
             "elem_classes": (list(kwargs.get('elem_classes') or []) + ['webui-hidden-mounted']),
         }

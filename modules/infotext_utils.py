@@ -260,7 +260,7 @@ def connect_paste_params_buttons(only_tabname=None, bindings=None):
             )
 
         if binding.source_text_component is not None and fields is not None:
-            connect_paste(binding.paste_button, fields, binding.source_text_component, override_settings_component, binding.tabname)
+            connect_paste(binding.paste_button, fields, binding.source_text_component, override_settings_component, binding.tabname, from_picture=binding.source_image_component is not None)
 
         if binding.source_tabname is not None and fields is not None:
             paste_field_names = ['Prompt', 'Negative prompt', 'Steps', 'Face restoration'] + (["Seed"] if shared.opts.send_seed else []) + binding.paste_field_names
@@ -658,8 +658,13 @@ def get_override_settings(params, *, skip_fields=None):
     return res
 
 
-def connect_paste(button, paste_fields, input_comp, override_settings_component, tabname):
+def connect_paste(button, paste_fields, input_comp, override_settings_component, tabname, from_picture=False):
     def paste_func(prompt):
+        if from_picture and not prompt:
+            # The last run's settings, its seed among them, would pass for the picture's own.
+            gr.Info("This picture has no settings saved in it, so yours were left as they are.")
+            return [gr.update() for _ in paste_fields]
+
         if not prompt and not shared.cmd_opts.hide_ui_dir_config and not shared.cmd_opts.no_prompt_history:
             filename = os.path.join(data_path, "params.txt")
             try:
@@ -715,6 +720,7 @@ def connect_paste(button, paste_fields, input_comp, override_settings_component,
 
         paste_fields = paste_fields + [(override_settings_component, paste_settings)]
 
+    paste_func.values_belong_together = True    # for the in-house UI: pasting a preprocessor must not reset its pasted sliders
     button.click(
         fn=paste_func,
         inputs=[input_comp],

@@ -77,7 +77,7 @@ If you'd rather build it yourself (or audit the patch), the manual steps:
 ```bash
 git clone https://github.com/ggml-org/llama.cpp
 cd llama.cpp
-git checkout 33ca0dcb9d78c7c3a3b543db4c5fc9182abfe519
+git checkout 7b923e60af99239b876f33c192b736623ab573cf
 git apply /path/to/forge-again/forge-llm/patches/0001-sleep-wake-vram-hibernate.patch
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
       -DCMAKE_CUDA_ARCHITECTURES=75 \
@@ -93,7 +93,7 @@ For a manual build, set **Settings → AI Assistant → llama-server binary path
 the automatic build is found without any configuration (it deploys to
 `forge-llm/<backend>/`).
 
-Don't want the assistant at all? `FORGE_NO_LLM=1` skips both the build and the ~18 GB
+Don't want the assistant at all? `FORGE_NO_LLM=1` skips both the build and the ~7.5 GB
 vision-model download:
 
 ```bash

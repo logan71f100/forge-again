@@ -15,7 +15,7 @@ start.bat            # Windows   (or ./start.sh on Linux, ./start-macos.sh on ma
 
 On first run it downloads a portable Python 3.12, builds the venv, installs torch
 (cu126) and all dependencies, and launches on `http://0.0.0.0:7860`. Re-runs skip
-completed steps. Set `FORGE_NO_LLM=1` to skip the ~18 GB AI-assistant model download
+completed steps. Set `FORGE_NO_LLM=1` to skip the ~7.5 GB AI-assistant model download
 while working on unrelated areas. See the [README](README.md) for the model layout
 and launch arguments.
 
@@ -44,13 +44,11 @@ exits non-zero on any failure.
 - **Test the modes you touched** end to end (`sd` / `xl` / `flux` as applicable).
 - **Run at least `--static`**, and the full suite if you touched the UI, the
   generation path, or the launchers.
-- **Include a screenshot** for anything visual — nearly every gradio-6 bug in this
-  fork was caught from a screenshot plus a console traceback.
-- **Mind the gradio-6 gotchas.** The migration notes in [PORTING.md](PORTING.md) list
-  the recurring traps: `visible=False` components aren't mounted (mount CSS-hidden
-  instead), checkboxes/radios bind to `change` not `input`, closed accordions and
-  inactive tabs unmount their children, and same-trigger state refreshes must stay
-  queued. New UI code should follow those patterns.
+- **Include a screenshot** for anything visual — most bugs in this fork
+  were caught from a screenshot plus a console traceback.
+- **Read how the UI works** before you change it: [PORTING.md](PORTING.md) says what
+  scripts can count on. The page has no build step; edit `modules_forge/fastui/web/`
+  and refresh.
 
 ## Reporting bugs
 

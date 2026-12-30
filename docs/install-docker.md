@@ -87,7 +87,7 @@ then rebuild:
 docker compose build && docker compose up -d
 ```
 
-Be aware this adds a full CUDA compile stage to the build and pulls a **~18 GB** vision
+Be aware this adds a full CUDA compile stage to the build and pulls a **~7.5 GB** vision
 model on first start. Leaving it off keeps the image far smaller, and Forge itself is
 completely unaffected either way.
 

@@ -33,7 +33,7 @@ def scale_torch(img):
     
 def estimateleres(img, model, w, h):
     # leres transform input
-    rgb_c = img[:, :, ::-1].copy()
+    rgb_c = img     # it is RGB already
     A_resize = cv2.resize(rgb_c, (w, h))
     img_torch = scale_torch(A_resize)[None, :, :, :] 
     

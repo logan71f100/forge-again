@@ -13,7 +13,7 @@ first, including the AI assistant with its prebuilt VRAM-hibernate server.
   launcher fetches a portable copy (MinGit, ~38 MB) into `git\`, the same way it
   fetches Python — Forge needs git to pull three helper repositories.
 
-Developed on 11 GB-class NVIDIA hardware. Everything, including Flux and the 30B assistant
+Developed on 11 GB-class NVIDIA hardware. Everything, including Flux and the 9B assistant
 model, runs in 11 GB via offloading and VRAM hibernate — more VRAM is just faster.
 
 ## Install
@@ -60,7 +60,7 @@ To keep models on another drive, set `FORGE_MODELS_DIR` before launching.
 
 **Works out of the box on Windows** — this is the only platform where it does, with no
 build step. The repo ships a prebuilt `llama-server` in `forge-llm/` patched with
-`/sleep` + `/wake` endpoints, and the vision model (Qwen3-VL-30B, ~18 GB) downloads
+`/sleep` + `/wake` endpoints, and the vision model (Qwen3.8 9B, ~7.5 GB) downloads
 automatically on first launch.
 
 To skip that download, set `FORGE_NO_LLM=1` before running `start.bat`. Everything —

@@ -140,8 +140,7 @@ does nothing there either.
 
 ## Stack: applied now, and what comes next
 
-Applied in this branch (each checked against the gradio 6.20 dependency
-ranges): `Pillow>=12.3.0` (four 2026 CVEs), `safetensors>=0.8.0`,
+Applied in this branch: `Pillow>=12.3.0` (four 2026 CVEs), `safetensors>=0.8.0`,
 `starlette>=1.3.1` and `python-multipart>=0.0.30` (2026 DoS CVEs),
 `spandrel 0.4.2` + `spandrel-extra-arches 0.2.0` (MoSR, SeemoRe, RealPLKSR
 DySample/LayerNorm, MoESR, RCAN, FDAT, AuraSR upscalers), `einops 0.8.2`,
@@ -161,8 +160,7 @@ installer cannot be exercised from a static session:
 2. **pytorch_lightning 1.9.4 -> 2.6.6** (or replace with a stub in
    `modules/safe.py`, it is only an unpickle target), which lifts the
    `setuptools<81` cap. 2.6.2/2.6.3 were compromised on PyPI; use 2.6.6.
-3. **pydantic 2.13.x -> fastapi 0.141 -> gradio 6.34** (gradio is done; 6.21+ is UI
-   churn, test Gallery/ImageEditor; no gradio CVE is fixed above 6.20).
+3. **pydantic 2.13.x -> fastapi 0.141** (gradio, which held them back, is gone).
 4. **transformers 5.27 + diffusers 0.43** (done; weekly minors keep shipping breaks;
    test CLIP/T5 loading).
 5. **torch 2.14 / torchvision 0.29**: cu126 is "legacy" in 2.14 and removed in
@@ -202,4 +200,4 @@ woct0rdho wheels; triton-lang/triton-windows; nunchaku-ai/nunchaku releases;
 madebyollin/sdxl-vae-fp16-fix; ComfyUI samplers (`comfy/k_diffusion/sampling.py`)
 and PRs #6554 / #6731; WeichenFan/CFG-Zero-star; PyPI metadata and the
 download.pytorch.org wheel indexes (2026-09-25); GitHub security advisories
-for gradio, starlette, python-multipart, Pillow, protobuf, pytorch-lightning.
+for starlette, python-multipart, Pillow, protobuf, pytorch-lightning.

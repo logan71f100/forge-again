@@ -28,7 +28,7 @@ FROM nvidia/cuda:12.6.2-devel-ubuntu22.04 AS llama-build-1
 
 # The upstream revision forge-llm/patches/ is cut against. Keep in sync with
 # the base revision documented in forge-llm/patches/README.md.
-ARG LLAMA_COMMIT=33ca0dcb9d78c7c3a3b543db4c5fc9182abfe519
+ARG LLAMA_COMMIT=7b923e60af99239b876f33c192b736623ab573cf
 # 75=Turing(20xx) 86=Ampere(30xx) 89=Ada(40xx) 120=Blackwell(50xx).
 # Semicolon-separate for a multi-arch build, e.g. "75;86;89".
 ARG CUDA_ARCH=75

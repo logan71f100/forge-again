@@ -205,17 +205,17 @@ class OpenposeDetector:
         if not os.path.exists(body_modelpath):
             from modules.modelloader import load_file_from_url
 
-            load_file_from_url(body_model_path, model_dir=self.model_dir)
+            load_file_from_url(body_model_path, model_dir=self.model_dir, about=self.model_dir)
 
         if not os.path.exists(hand_modelpath):
             from modules.modelloader import load_file_from_url
 
-            load_file_from_url(hand_model_path, model_dir=self.model_dir)
+            load_file_from_url(hand_model_path, model_dir=self.model_dir, about=self.model_dir)
 
         if not os.path.exists(face_modelpath):
             from modules.modelloader import load_file_from_url
 
-            load_file_from_url(face_model_path, model_dir=self.model_dir)
+            load_file_from_url(face_model_path, model_dir=self.model_dir, about=self.model_dir)
 
         self.body_estimation = Body(body_modelpath)
         self.hand_estimation = Hand(hand_modelpath)
@@ -229,7 +229,7 @@ class OpenposeDetector:
             if not os.path.exists(local_path):
                 from modules.modelloader import load_file_from_url
 
-                load_file_from_url(remote_url, model_dir=self.model_dir)
+                load_file_from_url(remote_url, model_dir=self.model_dir, about=self.model_dir)
             return local_path
 
         onnx_det = load_model("yolox_l.onnx", remote_onnx_det)
@@ -251,7 +251,7 @@ class OpenposeDetector:
             if not os.path.exists(local_path):
                 from modules.modelloader import load_file_from_url
 
-                load_file_from_url(remote_url, model_dir=self.model_dir)
+                load_file_from_url(remote_url, model_dir=self.model_dir, about=self.model_dir)
             return local_path
 
         onnx_det = load_model("yolox_l.onnx", remote_onnx_det)

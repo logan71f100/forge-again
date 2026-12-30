@@ -78,16 +78,18 @@ class FirstBlockCache:
             return None
         return self.call_idx
 
-    def should_use_cache(self, key, first_residual):
+    def should_use_cache(self, key, first_residual, tag=None):
         """Decide from the first block's residual whether the rest of the
         network can be skipped. On a miss the new residual becomes the
         reference; on a hit the reference is kept, so drift accumulates until
-        it crosses the threshold (this is what bounds the error)."""
+        it crosses the threshold (this is what bounds the error). `tag` names
+        what else is at work in this pass, such as a ControlNet: once that
+        changes, the cached result no longer applies."""
         if key is None:
             return False
         entry = self.entries.get(key)
-        if entry is None or entry['hidden_residual'] is None or entry['first_residual'].shape != first_residual.shape:
-            self.entries[key] = {'first_residual': first_residual, 'hidden_residual': None, 'hits': 0}
+        if entry is None or entry['hidden_residual'] is None or entry['first_residual'].shape != first_residual.shape or entry['tag'] != tag:
+            self.entries[key] = {'first_residual': first_residual, 'hidden_residual': None, 'hits': 0, 'tag': tag}
             return False
         if self.max_consecutive >= 0 and entry['hits'] >= self.max_consecutive:
             entry['first_residual'] = first_residual

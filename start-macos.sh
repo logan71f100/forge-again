@@ -100,7 +100,7 @@ fi
 # --------------------------------------------------------------- configure
 venv/bin/python set_mode.py "$MODENAME"
 
-# AI assistant vision model (~18GB, first run only; set FORGE_NO_LLM=1 to skip).
+# AI assistant vision model (~7.5 GB, first run only; set FORGE_NO_LLM=1 to skip).
 # NOTE: the bundled llama-server is a CUDA/Windows build; on macOS point
 # forge_ai_server_bin at a llama.cpp server you built for Metal (or set
 # FORGE_NO_LLM=1 to skip the assistant).

@@ -20,7 +20,7 @@ import json
 import hashlib
 
 from modules import sd_samplers, shared, script_callbacks, errors, stealth_infotext
-from modules.paths_internal import roboto_ttf_file
+from modules.paths_internal import cwd, roboto_ttf_file
 from modules.shared import opts
 
 LANCZOS = (Image.Resampling.LANCZOS if hasattr(Image, 'Resampling') else Image.LANCZOS)
@@ -662,6 +662,7 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
         txt_fullfn (`str` or None):
             If a text file is saved for this image, this will be its full path. Otherwise None.
     """
+    path = os.path.join(cwd, path)     # another folder is the current one while a Space is being started
     namegen = FilenameGenerator(p, seed, prompt, image, basename=basename)
 
     # WebP and JPG formats have maximum dimension limits of 16383 and 65535 respectively. switch to PNG which has a much higher limit

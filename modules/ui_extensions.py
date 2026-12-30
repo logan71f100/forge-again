@@ -14,6 +14,7 @@ import errno
 from modules import extensions, shared, paths, config_states, errors, restart
 from modules.paths_internal import config_states_dir
 from modules.call_queue import wrap_gradio_gpu_call
+from modules_forge import main_entry
 
 available_extensions = {"extensions": []}
 STYLE_PRIMARY = ' style="color: var(--primary-400)"'
@@ -583,6 +584,7 @@ def create_ui():
                     extensions_table = gr.HTML(extension_table(), elem_id="extensions_installed_html")
 
                 ui.load(fn=extension_table, inputs=[], outputs=[extensions_table], show_progress=False)
+                main_entry.at_open(lambda: {extensions_table: {"value": extension_table()}})
                 refresh.click(fn=extension_table, inputs=[], outputs=[extensions_table], show_progress=False)
 
                 apply.click(

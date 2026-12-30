@@ -1,4 +1,4 @@
-from transformers import AutoTokenizer, BertModel, BertTokenizer, RobertaModel, RobertaTokenizerFast
+from transformers import AutoTokenizer, BertConfig, BertModel, BertTokenizer, RobertaModel, RobertaTokenizerFast
 import os
 
 def get_tokenlizer(text_encoder_type):
@@ -21,7 +21,10 @@ def get_tokenlizer(text_encoder_type):
 
 
 def get_pretrained_language_model(text_encoder_type):
-    if text_encoder_type == "bert-base-uncased" or (os.path.isdir(text_encoder_type) and os.path.exists(text_encoder_type)):
+    if text_encoder_type == "bert-base-uncased":
+        # The detection file brings the weights along, so they need no download of their own.
+        return BertModel(BertConfig())
+    if os.path.isdir(text_encoder_type):
         return BertModel.from_pretrained(text_encoder_type)
     if text_encoder_type == "roberta-base":
         return RobertaModel.from_pretrained(text_encoder_type)

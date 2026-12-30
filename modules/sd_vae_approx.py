@@ -3,8 +3,10 @@ import os
 import torch
 from torch import nn
 from modules import devices, paths, shared
+from modules.util import load_file_from_url
 
 sd_vae_approx_models = {}
+not_available = set()     # could not be downloaded; not tried again until a restart
 
 
 class VAEApprox(nn.Module):
@@ -33,10 +35,7 @@ class VAEApprox(nn.Module):
 
 def download_model(model_path, model_url):
     if not os.path.exists(model_path):
-        os.makedirs(os.path.dirname(model_path), exist_ok=True)
-
-        print(f'Downloading VAEApprox model to: {model_path}')
-        torch.hub.download_url_to_file(model_url, model_path)
+        load_file_from_url(model_url, model_dir=os.path.dirname(model_path), file_name=os.path.basename(model_path), ask=False)     # small, and part of every run
 
 
 def model():
@@ -59,7 +58,14 @@ def model():
 
         if not os.path.exists(model_path):
             model_path = os.path.join(paths.models_path, "VAE-approx", model_name)
-            download_model(model_path, 'https://github.com/AUTOMATIC1111/stable-diffusion-webui/releases/download/v1.0.0-pre/' + model_name)
+            if model_name in not_available:
+                return None
+            try:
+                download_model(model_path, 'https://github.com/AUTOMATIC1111/stable-diffusion-webui/releases/download/v1.0.0-pre/' + model_name)
+            except Exception as e:      # only the live preview needs it, which has a coarser way as well
+                not_available.add(model_name)
+                print(f'The live preview will be coarser: {model_name} could not be downloaded ({e})')
+                return None
 
         loaded_model = VAEApprox(latent_channels=shared.sd_model.forge_objects.vae.latent_channels)
         loaded_model.load_state_dict(torch.load(model_path, map_location='cpu' if devices.device.type != 'cuda' else None))

@@ -64,22 +64,18 @@ class A1111Context:
             self.img2img_batch_tab,
         )
 
-    @property
-    def ui_initialized(self) -> bool:
-        optional_components = {
-            # Optional components are only available after A1111 v1.7.0.
-            "img2img_img2img_tab": "img2img_img2img_tab",
-            "img2img_img2img_sketch_tab": "img2img_img2img_sketch_tab",
-            "img2img_batch_tab": "img2img_batch_tab",
-            "img2img_inpaint_tab": "img2img_inpaint_tab",
-            "img2img_inpaint_sketch_tab": "img2img_inpaint_sketch_tab",
-            "img2img_inpaint_upload_tab": "img2img_inpaint_upload_tab",
-        }
-        return all(
-            c
-            for name, c in vars(self).items()
-            if name not in optional_components.values()
+    def ready_for(self, is_img2img: bool) -> bool:
+        """Whether every control that the units of this tab are wired to exists.
+
+        Asked per tab: img2img is built when it is first opened, so waiting for
+        both would leave the txt2img units without their buttons."""
+        needed = (
+            ("img2img_submit_button", "img2img_w_slider", "img2img_h_slider",
+             "img2img_batch_input_dir", "img2img_batch_output_dir", "img2img_inpaint_area")
+            if is_img2img else
+            ("txt2img_submit_button", "txt2img_w_slider", "txt2img_h_slider", "txt2img_enable_hr")
         )
+        return all(getattr(self, name) is not None for name in needed)
 
     def set_component(self, component):
         id_mapping = {
@@ -319,12 +315,12 @@ class ControlNetUiGroup(object):
                     with gr.Row():
                         with gr.Column():
                             self.batch_input_gallery = gr.Gallery(
-                                columns=[4], rows=[2], object_fit="contain", height="auto", label="Images"
+                                columns=[4], rows=[2], object_fit="contain", height="auto", label="Images", interactive=True
                             )
                         with gr.Group(visible=False, elem_classes=["cnet-mask-gallery-group"]) as self.batch_mask_gallery_group:
                             with gr.Column():
                                 self.batch_mask_gallery = gr.Gallery(
-                                    columns=[4], rows=[2], object_fit="contain", height="auto", label="Masks"
+                                    columns=[4], rows=[2], object_fit="contain", height="auto", label="Masks", interactive=True
                                 )
 
             if self.photopea:
@@ -436,6 +432,7 @@ class ControlNetUiGroup(object):
                 elem_id=f"{elem_id_tabname}_{tabname}_controlnet_type_filter_radio",
                 elem_classes="controlnet_control_type_filter_group",
             )
+            self.control_type = self.type_filter     # its name in ControlNetUnit
 
         with gr.Row(elem_classes=["controlnet_preprocessor_model", "controlnet_row"]):
             self.module = gr.Dropdown(
@@ -582,6 +579,7 @@ class ControlNetUiGroup(object):
             self.guidance_end,
             self.pixel_perfect,
             self.control_mode,
+            self.control_type,
         )
 
         unit = gr.State(self.default_unit)
@@ -648,14 +646,16 @@ class ControlNetUiGroup(object):
         )
 
     def register_refresh_all_models(self):
-        def refresh_all_models():
+        def refresh_all_models(control_type):
             global_state.update_controlnet_filenames()
             return gr.Dropdown.update(
-                choices=global_state.get_all_controlnet_names(),
+                choices=global_state.get_all_controlnet_names() if control_type == 'All'
+                else global_state.get_filtered_controlnet_names(control_type),
             )
 
         self.refresh_models.click(
             refresh_all_models,
+            inputs=[self.type_filter],
             outputs=[self.model],
             show_progress=False,
         )
@@ -672,7 +672,9 @@ class ControlNetUiGroup(object):
 
             slider_resolution_kwargs = preprocessor.slider_resolution.gradio_update_kwargs.copy()
 
-            if pp:
+            if not slider_resolution_kwargs['visible']:     # this one has no resolution: leave the value for the next one
+                slider_resolution_kwargs = dict(visible=False)
+            elif pp:
                 slider_resolution_kwargs['visible'] = False
 
             grs = [
@@ -719,8 +721,7 @@ class ControlNetUiGroup(object):
             if k != 'All':
                 if len(filtered_preprocessor_list) > 1:
                     default_preprocessor = filtered_preprocessor_list[1]
-                if len(filtered_controlnet_names) > 1:
-                    default_controlnet_name = filtered_controlnet_names[1]
+                default_controlnet_name = global_state.get_default_controlnet_name(k)
 
             if self.prevent_next_n_module_update > 0:
                 self.prevent_next_n_module_update -= 1
@@ -748,6 +749,7 @@ class ControlNetUiGroup(object):
     def register_run_annotator(self):
         def run_annotator(image, mask, module, pres, pthr_a, pthr_b, t2i_w, t2i_h, pp, rm):
             if image is None:
+                gr.Info("Put a picture in this ControlNet unit first.")
                 return (
                     gr.update(visible=True),
                     None,
@@ -756,9 +758,9 @@ class ControlNetUiGroup(object):
                 )
 
             img = HWC3(image)
-            mask = HWC3(mask)
+            mask = HWC3(mask) if mask is not None else None
 
-            if not (mask > 5).any():
+            if mask is not None and not (mask > 5).any():
                 mask = None
 
             preprocessor = global_state.get_preprocessor(module)
@@ -962,19 +964,15 @@ class ControlNetUiGroup(object):
             )
 
     def register_sync_batch_dir(self):
-        def determine_batch_dir(batch_dir, fallback_dir, fallback_fallback_dir):
-            if batch_dir:
-                return batch_dir
-            elif fallback_dir:
-                return fallback_dir
-            else:
-                return fallback_fallback_dir
+        def determine_batch_dir(*dirs):
+            return next((d for d in dirs if d), dirs[-1])
 
-        batch_dirs = [
-            self.batch_image_dir,
-            ControlNetUiGroup.global_batch_input_dir,
-            ControlNetUiGroup.a1111_context.img2img_batch_input_dir,
-        ]
+        batch_dirs = [self.batch_image_dir]
+        if self.is_img2img:     # the other two are part of the img2img tab
+            batch_dirs += [d for d in (
+                ControlNetUiGroup.global_batch_input_dir,
+                ControlNetUiGroup.a1111_context.img2img_batch_input_dir,
+            ) if d is not None]
         for batch_dir_comp in batch_dirs:
             subscriber = getattr(batch_dir_comp, "blur", None)
             if subscriber is None:
@@ -987,7 +985,7 @@ class ControlNetUiGroup(object):
             )
 
         _out_dir = ControlNetUiGroup.a1111_context.img2img_batch_output_dir
-        if _out_dir is not None:  # not captured in this Forge UI (e.g. with Replacer loaded) — skip the batch-dir sync
+        if self.is_img2img and _out_dir is not None:  # not captured in this Forge UI (e.g. with Replacer loaded) — skip the batch-dir sync
             _out_dir.blur(
                 fn=lambda a: a,
                 inputs=[_out_dir],
@@ -1103,26 +1101,20 @@ class ControlNetUiGroup(object):
     @staticmethod
     def try_register_all_callbacks():
         unit_count = shared.opts.data.get("control_net_unit_count", 3)
-        all_unit_count = unit_count * 2  # txt2img + img2img.
-        if (
-            # All A1111 components ControlNet units care about are all registered.
-            ControlNetUiGroup.a1111_context.ui_initialized
-            and all_unit_count == len(ControlNetUiGroup.all_ui_groups)
-            and all(
-                g.ui_initialized and (not g.callbacks_registered)
-                for g in ControlNetUiGroup.all_ui_groups
-            )
-        ):
-            for ui_group in ControlNetUiGroup.all_ui_groups:
-                ui_group.register_callbacks()
-
-            ControlNetUiGroup.register_input_mode_sync(
-                [g for g in ControlNetUiGroup.all_ui_groups if g.is_img2img]
-            )
-            ControlNetUiGroup.register_input_mode_sync(
-                [g for g in ControlNetUiGroup.all_ui_groups if not g.is_img2img]
-            )
-            logger.info("ControlNet UI callback registered.")
+        for is_img2img in (False, True):
+            groups = [
+                g for g in ControlNetUiGroup.all_ui_groups
+                if g.is_img2img == is_img2img and not g.callbacks_registered
+            ]
+            if (
+                len(groups) == unit_count
+                and all(g.ui_initialized for g in groups)
+                and ControlNetUiGroup.a1111_context.ready_for(is_img2img)
+            ):
+                for g in groups:
+                    g.register_callbacks()
+                ControlNetUiGroup.register_input_mode_sync(groups)
+                logger.info(f"ControlNet UI callbacks registered for {'img2img' if is_img2img else 'txt2img'}.")
 
     @staticmethod
     def on_after_component(component, **_kwargs):

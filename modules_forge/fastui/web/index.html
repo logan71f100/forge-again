@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en" data-stamp="%STAMP%" data-page="%PAGE%" data-base="%BASE%" data-theme="%THEME%">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forge</title>
+<script>
+(() => {
+    let t = null;
+    try { t = localStorage.getItem("fastui.theme"); } catch (e) {}
+    t = new URLSearchParams(location.search).get("__theme") || t || document.documentElement.dataset.theme;
+    if (t !== "dark" && t !== "light") t = (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.theme = t;
+    document.documentElement.classList.toggle("dark", t === "dark");
+})();
+</script>
+<style id="page_style">/*%STYLE%*/</style>
+<script>
+// Everything the page runs is one file. A request that hangs is asked again: a
+// second copy sees that the first is there and does nothing.
+(function load(n) {
+    const s = document.createElement("script");
+    const again = () => { clearTimeout(t); if (!window.F && n < 20) setTimeout(load, 300, n + 1); };
+    const t = setTimeout(again, 5000);
+    s.src = "fastui/all.js?%STAMP%" + (n ? "&again=" + n : "");
+    s.onload = () => clearTimeout(t);
+    s.onerror = again;
+    document.head.append(s);
+})(0);
+</script>
+</head>
+<body>
+<div id="banner" role="status" hidden></div>
+<main class="page">
+    <div class="strip">
+        <button type="button" class="gbtn sm" id="restore_last" hidden>Restore last session</button>
+        <button type="button" class="gbtn sm" id="forget_last" aria-label="Forget the last session" data-tip="Forget the last session" hidden>🗑</button>
+        <select id="preset" aria-label="Preset"><option value="">Presets…</option></select>
+        <button type="button" class="gbtn sm" id="preset_save">Save preset</button>
+        <button type="button" class="gbtn sm" id="preset_delete" disabled>Delete</button>
+        <button type="button" class="gbtn sm" id="theme" data-tip="Light or dark">◐</button>
+    </div>
+    <div id="root" class="gradio-container"><p class="dim">Loading…</p></div>
+</main>
+<div id="popup" class="gpopup" hidden><button type="button" class="gpopup-x" aria-label="Close"></button><div class="gpopup-inner"></div></div>
+<div id="lightboxModal" tabindex="-1" role="dialog" aria-label="Image viewer" hidden>
+    <div class="modalControls">
+        <button type="button" data-view="modal_zoom" data-tip="Fit or full size (Z)">⛶</button>
+        <button type="button" data-view="modal_tile" data-tip="Preview as a tile (T)">▦</button>
+        <button type="button" data-view="modal_save" id="modal_save" data-tip="Save (S)">🖫</button>
+        <button type="button" data-view="modal_live" id="modal_live" data-tip="Show the picture being made (L)">🗇</button>
+        <button type="button" data-view="modal_close" class="modalClose" aria-label="Close">×</button>
+    </div>
+    <button type="button" data-view="modal_prev" class="modalPrev" aria-label="Previous">❮</button>
+    <button type="button" data-view="modal_next" class="modalNext" aria-label="Next">❯</button>
+    <img id="modalImage" alt="">
+</div>
+<button type="button" id="assistant" aria-label="Open the assistant" data-tip="Assistant" hidden>🤖</button>
+<div id="tip" role="tooltip" hidden></div>
+<div id="toasts"></div>
+</body>
+</html>

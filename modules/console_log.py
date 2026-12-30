@@ -9,8 +9,7 @@ which is exactly when the process will not exit to flush, the log ran thousands
 of characters behind and the lines explaining the stall were unreachable.
 
 So the server writes its own log instead of depending on how it was launched.
-Enabled by the same `forge_client_forensics` setting that arms the browser-side
-forensics, read straight from config.json because this has to install before
+Enabled by the `forge_client_forensics` setting, read straight from config.json because this has to install before
 shared.opts exists -- the interesting output (model loads) happens during
 startup.
 

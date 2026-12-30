@@ -12,6 +12,8 @@ def sdp(q, k, v, transformer_options):
 class StyleAlignForForge(scripts.Script):
     sorting_priority = 17
 
+    only_for = "unet"
+
     def title(self):
         return "StyleAlign Integrated"
 

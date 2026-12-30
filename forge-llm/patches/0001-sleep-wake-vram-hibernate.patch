@@ -1,8 +1,25 @@
+diff --git a/common/peg-parser.h b/common/peg-parser.h
+index b7e97083..6b68e19d 100644
+--- a/common/peg-parser.h
++++ b/common/peg-parser.h
+@@ -527,7 +527,11 @@ class common_peg_parser_builder {
+     //   S -> C (D1 R1 | D2 R2 | ...)
+     common_peg_parser through(const common_peg_parser & content, const std::vector<common_peg_until_branch> & branches, bool optional = false);
+     common_peg_parser through(const common_peg_parser & content, std::initializer_list<common_peg_until_branch> branches, bool optional = false) { return through(content, std::vector<common_peg_until_branch>(branches), optional); }
+-    common_peg_parser through(const common_peg_parser & content, const common_peg_parser & delimiter) { return through(content, { { delimiter } }); }
++    common_peg_parser through(const common_peg_parser & content, const common_peg_parser & delimiter) {
++        // spelled out: MSVC 2019 crashes on the nested braces
++        common_peg_until_branch branch{ delimiter };
++        return through(content, std::vector<common_peg_until_branch>(1, branch));
++    }
+     common_peg_parser through(const common_peg_parser & content, const std::string & delimiter) { return through(content, literal(delimiter)); }
+ 
+     // Matches between min and max repetitions of a parser (inclusive).
 diff --git a/include/llama.h b/include/llama.h
-index b89ab75..b223ad3 100644
+index 3fb2bb3c..5c463aa2 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -1001,6 +1001,13 @@ extern "C" {
+@@ -1144,6 +1144,13 @@ extern "C" {
      // and is not necessary to call it explicitly in most cases
      LLAMA_API void llama_synchronize(struct llama_context * ctx);
  
@@ -17,22 +34,22 @@ index b89ab75..b223ad3 100644
      // The logits for which llama_batch.logits[i] != 0 are stored contiguously
      // in the order they have appeared in the batch.
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 320784c..ae9ef93 100644
+index 426c4874..c06718b7 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -19,6 +19,7 @@ add_library(llama
-             llama-cparams.cpp
-             llama-grammar.cpp
-             llama-graph.cpp
-+            llama-hibernate.cpp
-             llama-hparams.cpp
-             llama-impl.cpp
-             llama-io.cpp
+@@ -18,6 +18,7 @@ set(LLAMA_CORE_SOURCES
+     llama-cparams.cpp
+     llama-grammar.cpp
+     llama-graph.cpp
++    llama-hibernate.cpp
+     llama-hparams.cpp
+     llama-impl.cpp
+     llama-io.cpp
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 0465430..548482d 100644
+index c556c7f4..dd4c143a 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -681,6 +681,45 @@ void llama_context::sched_reserve() {
+@@ -1132,6 +1132,45 @@ void llama_context::sched_reserve() {
              __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
  }
  
@@ -40,9 +57,9 @@ index 0465430..548482d 100644
 +    synchronize();
 +
 +    // free scratch compute buffers (recreated on wake via sched_reserve)
++    // (the graph holders own no VRAM; sched_reserve() resets and reuses them)
 +    sched.reset();
-+    gf_res_prev.reset();
-+    gf_res_reserve.reset();
++    gf_res_prev_active = nullptr;
 +    sched_need_reserve = true;
 +
 +    // free the host output buffer (re-reserved on wake)
@@ -78,7 +95,7 @@ index 0465430..548482d 100644
  void llama_context::synchronize() {
      if (!sched) {
          return;
-@@ -3661,6 +3700,14 @@ void llama_synchronize(llama_context * ctx) {
+@@ -4951,6 +4990,14 @@ void llama_synchronize(llama_context * ctx) {
      ctx->synchronize();
  }
  
@@ -94,10 +111,10 @@ index 0465430..548482d 100644
      ctx->synchronize();
  
 diff --git a/src/llama-context.h b/src/llama-context.h
-index f8b7805..5eba63f 100644
+index 2fe0db37..7dc4184f 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
-@@ -55,6 +55,11 @@ struct llama_context {
+@@ -58,6 +58,11 @@ struct llama_context {
      //   - etc.
      void sched_reserve();
  
@@ -111,7 +128,7 @@ index f8b7805..5eba63f 100644
      const llama_model   & get_model()   const;
 diff --git a/src/llama-hibernate.cpp b/src/llama-hibernate.cpp
 new file mode 100644
-index 0000000..67a92d5
+index 00000000..67a92d54
 --- /dev/null
 +++ b/src/llama-hibernate.cpp
 @@ -0,0 +1,88 @@
@@ -205,7 +222,7 @@ index 0000000..67a92d5
 +}
 diff --git a/src/llama-hibernate.h b/src/llama-hibernate.h
 new file mode 100644
-index 0000000..bca8b12
+index 00000000..bca8b12b
 --- /dev/null
 +++ b/src/llama-hibernate.h
 @@ -0,0 +1,44 @@
@@ -253,70 +270,32 @@ index 0000000..bca8b12
 +// saved data. Returns the new buffer (owned by caller), or nullptr on failure.
 +// Clears h.buft but keeps the pinned staging buffer for the next sleep.
 +ggml_backend_buffer_t llama_hib_restore(ggml_context * ctx, llama_hib_ctx & h);
-diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 680de51..cd3c191 100644
---- a/src/llama-kv-cache.cpp
-+++ b/src/llama-kv-cache.cpp
-@@ -695,6 +695,46 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_kv_cache::memory_breakdown()
-     return ret;
+diff --git a/src/llama-kv-cache-iswa.cpp b/src/llama-kv-cache-iswa.cpp
+index 8ce8e016..d29452ed 100644
+--- a/src/llama-kv-cache-iswa.cpp
++++ b/src/llama-kv-cache-iswa.cpp
+@@ -148,6 +148,16 @@ llama_pos llama_kv_cache_iswa::seq_pos_max(llama_seq_id seq_id) const {
+     return kv_swa->seq_pos_max(seq_id);
  }
  
-+void llama_kv_cache::gpu_sleep() {
-+    if (sleeping) {
-+        return;
-+    }
-+    // resize (not assign) so pinned staging buffers persist across juggle cycles
-+    hib.resize(ctxs_bufs.size());
-+    for (size_t i = 0; i < ctxs_bufs.size(); i++) {
-+        auto & ctx = ctxs_bufs[i].first;
-+        auto & buf = ctxs_bufs[i].second;
-+        if (!buf || ggml_backend_buffer_is_host(buf.get())) {
-+            continue;
-+        }
-+        const ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(buf.get());
-+        if (llama_hib_save(ctx.get(), buft, hib[i])) {
-+            buf.reset();                  // release VRAM
-+            llama_hib_reset(ctx.get());
-+        }
-+    }
-+    sleeping = true;
++void llama_kv_cache_iswa::gpu_sleep() {
++    kv_base->gpu_sleep();
++    kv_swa->gpu_sleep();
 +}
 +
-+void llama_kv_cache::gpu_wake() {
-+    if (!sleeping) {
-+        return;
-+    }
-+    for (size_t i = 0; i < ctxs_bufs.size(); i++) {
-+        if (i >= hib.size() || hib[i].buft == nullptr) {
-+            continue;
-+        }
-+        auto & ctx = ctxs_bufs[i].first;
-+        auto & buf = ctxs_bufs[i].second;
-+        ggml_backend_buffer_t nb = llama_hib_restore(ctx.get(), hib[i]);
-+        if (nb != nullptr) {
-+            buf.reset(nb);
-+        }
-+    }
-+    // note: hib entries keep their pinned staging buffers for the next sleep
-+    sleeping = false;
++void llama_kv_cache_iswa::gpu_wake() {
++    kv_base->gpu_wake();
++    kv_swa->gpu_wake();
 +}
 +
- llama_memory_context_ptr llama_kv_cache::init_batch(
-             llama_batch_allocr & balloc,
-             uint32_t n_ubatch,
-diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index 531d99d..431e8c8 100644
---- a/src/llama-kv-cache.h
-+++ b/src/llama-kv-cache.h
-@@ -2,6 +2,7 @@
- 
- #include "llama-batch.h"
- #include "llama-graph.h"
-+#include "llama-hibernate.h"
- #include "llama-kv-cells.h"
- #include "llama-memory.h"
- 
-@@ -144,6 +145,9 @@ public:
+ std::map<ggml_backend_buffer_type_t, size_t> llama_kv_cache_iswa::memory_breakdown() const {
+     std::map<ggml_backend_buffer_type_t, size_t> mb = kv_base->memory_breakdown();
+     for (const auto & buft_size : kv_swa->memory_breakdown()) {
+diff --git a/src/llama-kv-cache-iswa.h b/src/llama-kv-cache-iswa.h
+index 65aba2af..0b2cfa2a 100644
+--- a/src/llama-kv-cache-iswa.h
++++ b/src/llama-kv-cache-iswa.h
+@@ -78,6 +78,9 @@ public:
  
      std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
  
@@ -326,22 +305,225 @@ index 531d99d..431e8c8 100644
      // state write/load
  
      void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
-@@ -265,6 +269,10 @@ private:
-     // ggml contexts for the KV cache along with the allocated backend buffers:
-     std::vector<std::pair<ggml_context_ptr, ggml_backend_buffer_ptr>> ctxs_bufs;
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 7acee236..d7cdeec9 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -735,6 +735,16 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_kv_cache::memory_breakdown()
+     return ret;
+ }
  
-+    // GPU sleep/wake: host copies of hibernated device buffers, parallel to ctxs_bufs
-+    std::vector<llama_hib_ctx> hib;
-+    bool sleeping = false;
++void llama_kv_cache::gpu_sleep() {
++    ctxs_bufs.gpu_sleep();
++    attn_rot_bufs.gpu_sleep();
++}
 +
-     // the current index from where we start searching for a free slot in the ring buffer of KV cells (see find_slot())
-     // note: this is not part of the KV state and it's only used to speed-up the find_slot() method
-     std::vector<uint32_t> v_heads;
++void llama_kv_cache::gpu_wake() {
++    ctxs_bufs.gpu_wake();
++    attn_rot_bufs.gpu_wake();
++}
++
+ llama_memory_context_ptr llama_kv_cache::init_batch(
+             llama_batch_allocr & balloc,
+             uint32_t n_ubatch,
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index bf14ad6f..b0aa5869 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -148,6 +148,9 @@ public:
+ 
+     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
+ 
++    void gpu_sleep() override;
++    void gpu_wake()  override;
++
+     // state write/load
+ 
+     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
+diff --git a/src/llama-memory-hybrid-iswa.cpp b/src/llama-memory-hybrid-iswa.cpp
+index 569a09ee..7475830d 100644
+--- a/src/llama-memory-hybrid-iswa.cpp
++++ b/src/llama-memory-hybrid-iswa.cpp
+@@ -186,6 +186,16 @@ llama_pos llama_memory_hybrid_iswa::seq_pos_max(llama_seq_id seq_id) const {
+     return std::min(mem_attn->seq_pos_max(seq_id), mem_recr->seq_pos_max(seq_id));
+ }
+ 
++void llama_memory_hybrid_iswa::gpu_sleep() {
++    mem_attn->gpu_sleep();
++    mem_recr->gpu_sleep();
++}
++
++void llama_memory_hybrid_iswa::gpu_wake() {
++    mem_attn->gpu_wake();
++    mem_recr->gpu_wake();
++}
++
+ std::map<ggml_backend_buffer_type_t, size_t> llama_memory_hybrid_iswa::memory_breakdown() const {
+     std::map<ggml_backend_buffer_type_t, size_t> mb = mem_attn->memory_breakdown();
+     for (const auto & buft_size : mem_recr->memory_breakdown()) {
+diff --git a/src/llama-memory-hybrid-iswa.h b/src/llama-memory-hybrid-iswa.h
+index 52c885ac..7d549704 100644
+--- a/src/llama-memory-hybrid-iswa.h
++++ b/src/llama-memory-hybrid-iswa.h
+@@ -71,6 +71,9 @@ public:
+ 
+     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
+ 
++    void gpu_sleep() override;
++    void gpu_wake()  override;
++
+     // state write/load
+ 
+     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
+diff --git a/src/llama-memory-hybrid.cpp b/src/llama-memory-hybrid.cpp
+index a93e256b..7ca4a2ec 100644
+--- a/src/llama-memory-hybrid.cpp
++++ b/src/llama-memory-hybrid.cpp
+@@ -182,6 +182,16 @@ llama_pos llama_memory_hybrid::seq_pos_max(llama_seq_id seq_id) const {
+     return std::min(mem_attn->seq_pos_max(seq_id), mem_recr->seq_pos_max(seq_id));
+ }
+ 
++void llama_memory_hybrid::gpu_sleep() {
++    mem_attn->gpu_sleep();
++    mem_recr->gpu_sleep();
++}
++
++void llama_memory_hybrid::gpu_wake() {
++    mem_attn->gpu_wake();
++    mem_recr->gpu_wake();
++}
++
+ std::map<ggml_backend_buffer_type_t, size_t> llama_memory_hybrid::memory_breakdown() const {
+     std::map<ggml_backend_buffer_type_t, size_t> mb = mem_attn->memory_breakdown();
+     for (const auto & buft_size : mem_recr->memory_breakdown()) {
+diff --git a/src/llama-memory-hybrid.h b/src/llama-memory-hybrid.h
+index b4df21f1..d54fdc0b 100644
+--- a/src/llama-memory-hybrid.h
++++ b/src/llama-memory-hybrid.h
+@@ -72,6 +72,9 @@ public:
+ 
+     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
+ 
++    void gpu_sleep() override;
++    void gpu_wake()  override;
++
+     // state write/load
+ 
+     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
+diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
+index 0af05571..7b4ebd6e 100644
+--- a/src/llama-memory-recurrent.cpp
++++ b/src/llama-memory-recurrent.cpp
+@@ -473,6 +473,14 @@ void llama_memory_recurrent::set_rs_idx(llama_seq_id seq_id, uint32_t idx) {
+     rs_idx[seq_id] = idx;
+ }
+ 
++void llama_memory_recurrent::gpu_sleep() {
++    ctxs_bufs.gpu_sleep();
++}
++
++void llama_memory_recurrent::gpu_wake() {
++    ctxs_bufs.gpu_wake();
++}
++
+ std::map<ggml_backend_buffer_type_t, size_t> llama_memory_recurrent::memory_breakdown() const {
+     return ctxs_bufs.memory_breakdown();
+ }
+diff --git a/src/llama-memory-recurrent.h b/src/llama-memory-recurrent.h
+index f444b9b8..a099318c 100644
+--- a/src/llama-memory-recurrent.h
++++ b/src/llama-memory-recurrent.h
+@@ -56,6 +56,9 @@ public:
+ 
+     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
+ 
++    void gpu_sleep() override;
++    void gpu_wake()  override;
++
+     bool prepare(const std::vector<llama_ubatch> & ubatches);
+ 
+     // find a contiguous slot of memory cells and emplace the ubatch there
+diff --git a/src/llama-memory.cpp b/src/llama-memory.cpp
+index 80099e76..98159d72 100644
+--- a/src/llama-memory.cpp
++++ b/src/llama-memory.cpp
+@@ -97,6 +97,44 @@ ggml_backend_buffer_t llama_memory_bufs::emplace(ggml_context_ptr ctx, ggml_back
+     return bufs.back().second.get();
+ }
+ 
++void llama_memory_bufs::gpu_sleep() {
++    if (sleeping || no_alloc) {
++        return;
++    }
++    // resize (not assign) so pinned staging buffers persist across cycles
++    hib.resize(bufs.size());
++    for (size_t i = 0; i < bufs.size(); i++) {
++        auto & [ctx, buf] = bufs[i];
++        if (!buf || ggml_backend_buffer_is_host(buf.get())) {
++            continue;
++        }
++        const ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(buf.get());
++        if (llama_hib_save(ctx.get(), buft, hib[i])) {
++            buf.reset(); // release VRAM
++            llama_hib_reset(ctx.get());
++        }
++    }
++    sleeping = true;
++}
++
++void llama_memory_bufs::gpu_wake() {
++    if (!sleeping) {
++        return;
++    }
++    for (size_t i = 0; i < bufs.size(); i++) {
++        if (i >= hib.size() || hib[i].buft == nullptr) {
++            continue;
++        }
++        ggml_backend_buffer_t nb = llama_hib_restore(bufs[i].first.get(), hib[i]);
++        if (nb == nullptr) {
++            // carrying on would read tensors without memory
++            GGML_ABORT("failed to get the memory of the conversation back on wake");
++        }
++        bufs[i].second.reset(nb);
++    }
++    sleeping = false;
++}
++
+ std::map<ggml_backend_buffer_type_t, size_t> llama_memory_bufs::memory_breakdown() const {
+     std::map<ggml_backend_buffer_type_t, size_t> ret;
+     for (const auto & [ctx, buf] : bufs) {
 diff --git a/src/llama-memory.h b/src/llama-memory.h
-index db82539..5f58004 100644
+index 37d01ed1..ba312662 100644
 --- a/src/llama-memory.h
 +++ b/src/llama-memory.h
-@@ -118,6 +118,14 @@ struct llama_memory_i {
+@@ -33,6 +33,8 @@ struct llama_memory_params {
+ 
+ // the tensor contexts and backend buffers of a memory instance
+ // with no_alloc, dummy buffers are attached instead of allocating the tensor data, so the memory use can still be measured
++#include "llama-hibernate.h"
++
+ struct llama_memory_bufs {
+     explicit llama_memory_bufs(bool no_alloc) : no_alloc(no_alloc) {}
+ 
+@@ -53,9 +55,17 @@ struct llama_memory_bufs {
+     auto begin() const { return bufs.begin(); }
+     auto end()   const { return bufs.end();   }
+ 
++    // GPU sleep/wake: device buffers to host RAM (freeing VRAM) and back
++    void gpu_sleep();
++    void gpu_wake();
++
+     std::vector<std::pair<ggml_context_ptr, ggml_backend_buffer_ptr>> bufs;
+ 
+     const bool no_alloc;
++
++    // host copies of hibernated device buffers, parallel to bufs
++    std::vector<llama_hib_ctx> hib;
++    bool sleeping = false;
+ };
+ 
+ enum llama_memory_status {
+@@ -150,6 +160,14 @@ struct llama_memory_i {
  
      virtual std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const = 0;
  
@@ -357,7 +539,7 @@ index db82539..5f58004 100644
      // state write/read
      //
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index adacf70..e46447e 100644
+index 0cc4421f..97777349 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -2,6 +2,7 @@
@@ -368,7 +550,7 @@ index adacf70..e46447e 100644
  #include "llama-hparams.h"
  #include "llama-impl.h"
  #include "llama-mmap.h"
-@@ -1001,6 +1002,10 @@ struct llama_model::impl {
+@@ -1492,6 +1493,10 @@ struct llama_model::impl {
      // contexts where the model tensors metadata is stored as well as the corresponding buffers:
      std::vector<std::pair<ggml_context_ptr, std::vector<ggml_backend_buffer_ptr>>> ctxs_bufs;
  
@@ -379,7 +561,7 @@ index adacf70..e46447e 100644
      buft_list_t cpu_buft_list;
      std::map<ggml_backend_dev_t, buft_list_t> gpu_buft_list;
  
-@@ -2025,6 +2030,46 @@ ggml_tensor * llama_model::get_rope_factors(const llama_cparams & cparams, int i
+@@ -3062,6 +3067,46 @@ ggml_tensor * llama_model::get_rope_factors(const llama_cparams & cparams, int i
      return layers[il].rope_short;
  }
  
@@ -427,12 +609,12 @@ index adacf70..e46447e 100644
      llama_memory_i * res;
  
 diff --git a/src/llama-model.h b/src/llama-model.h
-index 45b054c..44057ab 100644
+index 17d2c03e..f02dfc4d 100644
 --- a/src/llama-model.h
 +++ b/src/llama-model.h
-@@ -670,6 +670,10 @@ struct llama_model {
- 
-     llama_memory_i * create_memory(const llama_memory_params & params, const llama_cparams & cparams) const;
+@@ -1080,6 +1080,10 @@ struct llama_model {
+     // apply Hadamard transform to the lightning indexer keys
+     virtual bool lid_k_hdmd() const { return false; }
  
 +    // GPU sleep/wake: move device weight buffers to host RAM (freeing VRAM) and back.
 +    void gpu_sleep();
@@ -442,30 +624,29 @@ index 45b054c..44057ab 100644
  
      virtual void load_stats  (llama_model_loader & ml) = 0;
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index bb3b91a..49e823e 100644
+index 5fddbbf4..61e7fbfe 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -771,8 +771,8 @@ struct server_slot {
-             // if res != 0, batch is full or chunk is not compatible -> this loop breaks
-         }
- 
--        // TODO @ngxson : move this log line to debug when it become more stable
--        SLT_TRC(*this, "encoding mtmd batch from idx = %zu, n_chunks = %d\n", idx, n_added);
-+        SLT_INF(*this, "ENCODING %d image chunk(s) (idx %zu) — the slow vision step\n", n_added, idx);
-+        const int64_t t_enc0 = ggml_time_ms();
- 
-         res = mtmd_batch_encode(mbatch.get());
-         if (res != 0) {
-@@ -780,6 +780,8 @@ struct server_slot {
-             return -1;
-         }
- 
-+        SLT_INF(*this, "image chunk(s) encoded in %.1f s\n", (ggml_time_ms() - t_enc0) / 1000.0);
-+
-         return try_decode();
+@@ -925,7 +925,8 @@ static int encode_mtmd_chunk(const server_slot & slot, mtmd::batch_ptr & mbatch,
      }
- };
-@@ -935,6 +937,13 @@ private:
+ 
+     // TODO @ngxson : move this log line to debug when it become more stable
+-    SLT_TRC(slot, "encoding mtmd batch from idx = %zu, n_chunks = %d\n", idx, n_added);
++    SLT_INF(slot, "ENCODING %d image chunk(s) (idx %zu) - the slow vision step\n", n_added, idx);
++    const int64_t t_enc0 = ggml_time_ms();
+ 
+     res = mtmd_batch_encode(mbatch.get());
+     if (res != 0) {
+@@ -933,6 +934,8 @@ static int encode_mtmd_chunk(const server_slot & slot, mtmd::batch_ptr & mbatch,
+         return -1;
+     }
+ 
++    SLT_INF(slot, "image chunk(s) encoded in %.1f s\n", (ggml_time_ms() - t_enc0) / 1000.0);
++
+     return 0;
+ }
+ 
+@@ -1170,6 +1173,14 @@ private:
  
      bool sleeping = false;
  
@@ -474,15 +655,18 @@ index bb3b91a..49e823e 100644
 +    //  the KV cache with encoded image embeddings survives via llama_sleep/wake)
 +    bool                fast_has_mmproj = false;
 +    std::string         fast_mmproj_path;
++    std::string         fast_media_marker; // fast_mparams only holds a pointer to it
 +    mtmd_context_params fast_mparams;
 +
      int64_t t_last_load_progress_ms = 0;
  
      void destroy() {
-@@ -954,13 +963,53 @@ private:
-     void handle_sleeping_state(bool new_state) {
-         GGML_ASSERT(sleeping != new_state);
+@@ -1193,14 +1204,57 @@ private:
          if (new_state) {
+             if (callback_state) {
+                 callback_state(SERVER_STATE_SLEEPING, {});
+-                // note: for sleeping == false, event is emitted by load_model()
+             }
 -            SRV_INF("%s", "server is entering sleeping state\n");
 -            destroy();
 +            // Fast VRAM hibernate: move model weights + KV cache to host RAM and
@@ -493,16 +677,17 @@ index bb3b91a..49e823e 100644
 +            const int64_t t0 = ggml_time_ms();
 +
 +            // vision encoder is stateless: free its VRAM, reload on wake
-+            // (slots cache the mctx pointer — null those too or they dangle)
++            // (slots cache the mctx pointer and a batch made from it: drop both)
 +            if (mctx != nullptr) {
-+                mtmd_free(mctx);
-+                mctx = nullptr;
 +                for (server_slot & slot : slots) {
++                    slot.mbatch.reset();
 +                    slot.mctx = nullptr;
 +                }
++                mtmd_free(mctx);
++                mctx = nullptr;
 +            }
-+            if (ctx_dft) {
-+                llama_sleep(ctx_dft.get());
++            if (ctx_dft != nullptr) {
++                llama_sleep(ctx_dft);
 +            }
 +            if (ctx_tgt != nullptr) {
 +                llama_sleep(ctx_tgt);
@@ -518,9 +703,9 @@ index bb3b91a..49e823e 100644
 +
 +            if (ctx_tgt != nullptr) {
 +                llama_wake(ctx_tgt);
-             }
-+            if (ctx_dft) {
-+                llama_wake(ctx_dft.get());
++            }
++            if (ctx_dft != nullptr) {
++                llama_wake(ctx_dft);
 +            }
 +
 +            // rebuild the (stateless) vision encoder and refresh every cached copy
@@ -535,27 +720,31 @@ index bb3b91a..49e823e 100644
 +            }
 +
 +            SRV_INF("restored from host RAM in %.2f s\n", (ggml_time_ms() - t0) / 1000.0);
++            if (callback_state) {
++                callback_state(SERVER_STATE_READY, {});
+             }
          }
          sleeping = new_state;
-     }
-@@ -1270,6 +1319,14 @@ private:
-             }
-             SRV_INF("loaded multimodal model, '%s'\n", mmproj_path.c_str());
+@@ -1445,6 +1499,16 @@ private:
+             init_opt.video_params.ffmpeg_bin_dir = params_base.video_ffmpeg_bin_dir.empty()
+                                 ? nullptr : params_base.video_ffmpeg_bin_dir.c_str();
  
 +            // remember how to rebuild the vision encoder for fast wake (drop the
 +            // progress callback, which points at a stack object from this call)
 +            fast_has_mmproj  = true;
 +            fast_mmproj_path = mmproj_path;
 +            fast_mparams     = mparams;
++            fast_media_marker         = media_marker;
++            fast_mparams.media_marker = fast_media_marker.c_str();
 +            fast_mparams.progress_callback           = nullptr;
 +            fast_mparams.progress_callback_user_data = nullptr;
 +
              if (params_base.ctx_shift) {
                  params_base.ctx_shift = false;
                  SRV_WRN("%s\n", "ctx_shift is not supported by multimodal, it will be disabled");
-@@ -3363,6 +3420,31 @@ private:
-                         slot.n_prompt_tokens_cache = n_past;
-                         slot.n_prompt_tokens_processed = 0;
+@@ -4324,6 +4388,31 @@ private:
+ 
+                         metrics.add_prompt_cached(n_past);
  
 +                        // make cache reuse visible: exactly how much is reused vs
 +                        // re-processed, and how many images must be re-encoded
@@ -585,7 +774,20 @@ index bb3b91a..49e823e 100644
                          slot.prompt.tokens.keep_first(n_past);
  
                          // this is to signal the client that the request has started processing
-@@ -4554,6 +4636,29 @@ void server_routes::init_routes() {
+@@ -5286,8 +5375,10 @@ struct server_res_generator : server_res_spipe {
+     server_queue * queue_awake = nullptr; // set while this response keeps the server awake
+     server_res_generator(server_queue & queue_tasks, server_response & queue_results, int sleep_idle_seconds, bool bypass_sleep = false)
+             : rd(queue_tasks, queue_results, HTTP_POLLING_SECONDS) {
+-        // fast path in case sleeping is disabled
+-        bypass_sleep |= sleep_idle_seconds < 0;
++        // no fast path when the idle timer is off: POST /sleep can put the
++        // server to sleep at any time, and a request must wake it (and keep it
++        // awake) or it would wait forever for a queue that does not run
++        GGML_UNUSED(sleep_idle_seconds);
+         if (!bypass_sleep) {
+             queue_tasks.wait_until_no_sleep();
+             queue_awake = &queue_tasks;
+@@ -5918,6 +6009,30 @@ void server_routes::init_routes() {
          return res;
      };
  
@@ -605,6 +807,7 @@ index bb3b91a..49e823e 100644
 +    this->post_wake = [this](const server_http_req &) {
 +        auto res = create_response(true);
 +        queue_tasks.wait_until_no_sleep();
++        queue_tasks.release_inflight();
 +        res->ok(json {
 +            { "success",     true },
 +            { "is_sleeping", queue_tasks.is_sleeping() },
@@ -614,13 +817,13 @@ index bb3b91a..49e823e 100644
 +
      this->get_props = [this](const server_http_req &) {
          auto res = create_response(true);
- 
+         // note: do NOT use ctx_server here, this endpoint must be accessible during sleep
 diff --git a/tools/server/server-context.h b/tools/server/server-context.h
-index f9ab113..5545a5d 100644
+index 25b8e23d..8d001f22 100644
 --- a/tools/server/server-context.h
 +++ b/tools/server/server-context.h
-@@ -153,6 +153,8 @@ struct server_routes {
-     server_http_context::handler_t post_rerank;
+@@ -143,6 +143,8 @@ struct server_routes {
+     server_http_context::handler_t post_systemone;
      server_http_context::handler_t get_lora_adapters;
      server_http_context::handler_t post_lora_adapters;
 +    server_http_context::handler_t post_sleep;
@@ -629,11 +832,11 @@ index f9ab113..5545a5d 100644
      // to be used in router mode
      json get_model_info() const;
 diff --git a/tools/server/server-queue.cpp b/tools/server/server-queue.cpp
-index 5d37c34..195be68 100644
+index 108134bc..669019f5 100644
 --- a/tools/server/server-queue.cpp
 +++ b/tools/server/server-queue.cpp
-@@ -116,6 +116,19 @@ void server_queue::wait_until_no_sleep() {
-     }
+@@ -134,6 +134,19 @@ void server_queue::release_inflight() {
+     n_inflight--;
  }
  
 +void server_queue::request_sleep() {
@@ -652,20 +855,25 @@ index 5d37c34..195be68 100644
  void server_queue::terminate() {
      std::unique_lock<std::mutex> lock(mutex_tasks);
      running = false;
-@@ -129,6 +142,9 @@ void server_queue::start_loop(int64_t idle_sleep_ms) {
+@@ -293,7 +306,13 @@ void server_queue::start_loop(int64_t idle_sleep_ms) {
      constexpr auto max_wait_time = std::chrono::seconds(1);
      auto should_sleep = [&]() -> bool {
          // caller must hold mutex_tasks
+-        if (idle_sleep_ms < 0 || n_inflight > 0) {
++        if (n_inflight > 0) {
++            return false; // a request is still using the server state
++        }
 +        if (req_start_sleeping) {
 +            return true; // explicit trigger via request_sleep()
 +        }
-         if (idle_sleep_ms < 0) {
++        if (idle_sleep_ms < 0) {
              return false;
          }
-@@ -179,7 +195,9 @@ void server_queue::start_loop(int64_t idle_sleep_ms) {
-                 QUE_INF("%s", "entering sleeping state\n");
-                 sleeping = true;
-                 callback_sleeping_state(true);
+         int64_t now = ggml_time_ms();
+@@ -335,7 +354,9 @@ void server_queue::start_loop(int64_t idle_sleep_ms) {
+                 for (auto & cb : callback_sleeping_state) {
+                     cb(true);
+                 }
 +                req_start_sleeping = false;
                  req_stop_sleeping = false;
 +                condition_tasks.notify_all(); // notify request_sleep() waiters
@@ -673,20 +881,20 @@ index 5d37c34..195be68 100644
                  condition_tasks.wait(lock, [&]{
                      return (!running || req_stop_sleeping);
 diff --git a/tools/server/server-queue.h b/tools/server/server-queue.h
-index 0b674d6..e487c56 100644
+index 3d4c77c0..8dd5fa51 100644
 --- a/tools/server/server-queue.h
 +++ b/tools/server/server-queue.h
-@@ -16,6 +16,7 @@ private:
-     bool running  = false;
+@@ -18,6 +18,7 @@ private:
+     bool running  = true; // set to false by terminate(), also before start_loop()
      bool sleeping = false;
      bool req_stop_sleeping = false;
 +    bool req_start_sleeping = false; // explicit sleep trigger (see request_sleep)
      int64_t time_last_task = 0;
+     int n_inflight = 0; // requests that keep the server awake, see wait_until_no_sleep()
  
-     // queues
-@@ -51,6 +52,10 @@ public:
-     // returns immediately if not sleeping
-     void wait_until_no_sleep();
+@@ -74,6 +75,10 @@ public:
+     // let the server sleep again once the caller no longer uses the server state
+     void release_inflight();
  
 +    // explicitly request entering sleep state now (ignores idle timer) and wait
 +    // until it is done; returns immediately if already sleeping
@@ -696,10 +904,10 @@ index 0b674d6..e487c56 100644
          std::unique_lock<std::mutex> lock(mutex_tasks);
          return sleeping;
 diff --git a/tools/server/server.cpp b/tools/server/server.cpp
-index eafef86..bc194c8 100644
+index 73762ddc..0ba4b59d 100644
 --- a/tools/server/server.cpp
 +++ b/tools/server/server.cpp
-@@ -243,6 +243,9 @@ int llama_server(int argc, char ** argv) {
+@@ -241,6 +241,9 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
      // Save & load slots
      ctx_http.get ("/slots",                    ex_wrapper(routes.get_slots));
      ctx_http.post("/slots/:id_slot",           ex_wrapper(routes.post_slots));
@@ -707,5 +915,5 @@ index eafef86..bc194c8 100644
 +    ctx_http.post("/sleep",                    ex_wrapper(routes.post_sleep));
 +    ctx_http.post("/wake",                     ex_wrapper(routes.post_wake));
  
-     // resumable streaming, the conversation_id is the session identity end to end. router and
-     // child wire different handlers under the same paths: a child binds the local g_stream_sessions
+     // Google Cloud Platform (Vertex AI) compat
+     ctx_http.register_gcp_compat();

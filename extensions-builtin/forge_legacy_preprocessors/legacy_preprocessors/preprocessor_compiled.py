@@ -184,6 +184,22 @@ legacy_preprocessors = {
             "Depth"
         ]
     },
+    "depth_anything_v3": {
+        "label": "depth_anything_v3",
+        "call_function": depth_anything_v3,
+        "unload_function": unload_depth_anything_v3,
+        "managed_model": "model_depth_anything_v3",
+        "model_free": False,
+        "no_control_mode": False,
+        "resolution": None,
+        "slider_1": None,
+        "slider_2": None,
+        "slider_3": None,
+        "priority": 110,
+        "tags": [
+            "Depth"
+        ]
+    },
     "depth_hand_refiner": {
         "label": "depth_hand_refiner",
         "call_function": g_hand_refiner_model.run_model,

@@ -1,5 +1,8 @@
 import os
 import re
+import shutil
+import threading
+import time
 
 from modules import shared
 from modules.paths_internal import script_path, cwd
@@ -213,6 +216,35 @@ Requested path was: {path}
         subprocess.Popen(["xdg-open", path])
 
 
+downloads = {}                  # path -> lock: two that need the same file at once share one download
+downloads_lock = threading.Lock()
+
+
+class NotDownloaded(RuntimeError):
+    """The person at the page did not want the file."""
+
+
+def may_download(what, size, source, about=None, why="This needs a file that is not installed:"):
+    """Ask in the page before something is downloaded. True, or None when there is
+    no page to ask (the API, the command line); raises NotDownloaded for a no."""
+    import gradio as gr
+
+    ask, state = getattr(gr, "ask", None), shared.state
+    if ask is None:
+        return None
+    was_stopped, before = state.interrupted, state.textinfo
+    size = f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{max(size / 1e6, 0.1):.{0 if size >= 1e7 else 1}f} MB" if size else "size unknown"
+    state.textinfo = "Waiting for your answer: download or not"
+    try:
+        answer = ask(f'{why} "{what}" ({size}, from {source}). Download it now? It is needed once.',
+                     yes="Download", no="Not now", about=about, stop=lambda: state.interrupted and not was_stopped)
+    finally:
+        state.textinfo = before
+    if answer is False:
+        raise NotDownloaded(f'"{what}" was not downloaded, so this did not run.')
+    return answer
+
+
 def load_file_from_url(
     url: str,
     *,
@@ -221,47 +253,125 @@ def load_file_from_url(
     file_name: str | None = None,
     hash_prefix: str | None = None,
     re_download: bool = False,
+    ask: bool = True,
+    about: str | None = None,
+    why: str = "This needs a file that is not installed:",
 ) -> str:
     """Download a file from `url` into `model_dir`, using the file present if possible.
-    Returns the path to the downloaded file.
+    Returns the path to the downloaded file. The page that asked for it shows how far it is.
 
     file_name: if specified, it will be used as the filename, otherwise the filename will be extracted from the url.
         file is downloaded to {file_name}.tmp then moved to the final location after download is complete.
     hash_prefix: sha256 hex string, if provided, the hash of the downloaded file will be checked against this prefix.
         if the hash does not match, the temporary file is deleted and a ValueError is raised.
     re_download: forcibly re-download the file even if it already exists.
+    ask: whether the person at the page is asked first; about, why: see may_download.
     """
     from urllib.parse import urlparse
-    import requests
-    from tqdm import tqdm
 
     if not file_name:
         parts = urlparse(url)
         file_name = os.path.basename(parts.path)
 
     cached_file = os.path.abspath(os.path.join(model_dir, file_name))
+    with downloads_lock:
+        lock = downloads.setdefault(cached_file, threading.Lock())
 
-    if re_download or not os.path.exists(cached_file):
-        os.makedirs(model_dir, exist_ok=True)
-        temp_file = os.path.join(model_dir, f"{file_name}.tmp")
-        print(f'\nDownloading: "{url}" to {cached_file}')
-        response = requests.get(url, stream=True)
-        response.raise_for_status()
-        total_size = int(response.headers.get('content-length', 0))
-        with tqdm(total=total_size, unit='B', unit_scale=True, desc=file_name, disable=not progress) as progress_bar:
-            with open(temp_file, 'wb') as file:
-                for chunk in response.iter_content(chunk_size=1024):
-                    if chunk:
-                        file.write(chunk)
-                        progress_bar.update(len(chunk))
-
-        if hash_prefix and not compare_sha256(temp_file, hash_prefix):
-            print(f"Hash mismatch for {temp_file}. Deleting the temporary file.")
-            os.remove(temp_file)
-            raise ValueError(f"File hash does not match the expected hash prefix {hash_prefix}!")
-
-        os.rename(temp_file, cached_file)
+    with lock:
+        if re_download or not os.path.exists(cached_file):
+            if ask:
+                may_download(file_name, download_size(url, file_name), urlparse(url).hostname, about=about or cached_file, why=why)
+            os.makedirs(model_dir, exist_ok=True)
+            temp_file = os.path.join(model_dir, f"{file_name}.tmp")
+            print(f'\nDownloading: "{url}" to {cached_file}')
+            try:
+                download(url, temp_file, file_name, progress)
+                if hash_prefix and not compare_sha256(temp_file, hash_prefix):
+                    print(f"Hash mismatch for {temp_file}. Deleting the temporary file.")
+                    raise ValueError(f"File hash does not match the expected hash prefix {hash_prefix}!")
+                os.replace(temp_file, cached_file)
+            finally:
+                if os.path.exists(temp_file):
+                    os.remove(temp_file)
     return cached_file
+
+
+def cannot_download(name, url, error):
+    return RuntimeError(f'"{name}" is not installed, and could not be downloaded: {type(error).__name__}. Address: {url}')
+
+
+def download_size(url, name):
+    import requests
+
+    try:
+        with requests.head(url, timeout=30, allow_redirects=True, headers={"Accept-Encoding": "identity"}) as response:
+            response.raise_for_status()
+            return int(response.headers.get("content-length", 0))
+    except requests.RequestException as e:
+        raise cannot_download(name, url, e) from e
+
+
+def download(url, path, name, progress=True):
+    """Fetch `url` into `path`. A connection that breaks is taken up again where it broke."""
+    import gradio as gr         # shown in the page that asked for it; without a page it goes to the console
+    import requests
+    from tqdm import tqdm
+
+    note, state = f"download {name}", shared.state
+    before, was_stopped = state.textinfo, state.interrupted
+    done = total = furthest = failures = 0
+    told = 0.0
+    try:
+        with open(path, "wb") as file, tqdm(unit="B", unit_scale=True, desc=name, disable=not progress) as bar:
+            while True:
+                try:
+                    headers = {"Accept-Encoding": "identity", **({"Range": f"bytes={done}-"} if done else {})}
+                    with requests.get(url, stream=True, timeout=30, headers=headers) as response:
+                        response.raise_for_status()
+                        if done and response.status_code != 206:        # it can only be had from the start
+                            done = 0
+                            file.seek(0)
+                            file.truncate()
+                        total = done + int(response.headers.get("content-length", 0))
+                        if shutil.disk_usage(os.path.dirname(path)).free < total - done:
+                            raise RuntimeError(f'"{name}" needs {total / 1e9:.1f} GB, and the disk does not have that much room left.')
+                        bar.total = total
+                        for chunk in response.iter_content(chunk_size=1 << 20):
+                            file.write(chunk)
+                            done += len(chunk)
+                            if done > furthest:         # it gets on, so it may break as often as it likes
+                                furthest, failures = done, 0
+                            bar.n = done
+                            bar.update(0)
+                            if state.interrupted and not was_stopped:
+                                raise RuntimeError(f'The download of "{name}" was stopped.')
+                            if time.monotonic() - told > 0.7:
+                                told = time.monotonic()
+                                far = f"{done / 1e6:.0f} of {total / 1e6:.0f} MB" if total else f"{done / 1e6:.0f} MB"
+                                gr.Info(f'Downloading "{name}": {far}. This is needed once.', note=note)
+                                state.textinfo = f"Downloading {name}: {far}"
+                    if done < total:
+                        raise requests.ConnectionError("the file ended early")
+                    break
+                except requests.RequestException as e:
+                    failures += 1
+                    if not done or failures > 4:
+                        raise cannot_download(name, url, e) from e
+                    print(f"The connection broke at {done / 1e6:.0f} MB, trying again: {e}")
+                    time.sleep(failures)
+    finally:
+        gr.Info("", note=note)
+        state.textinfo = before
+    gr.Info(f'"{name}" is downloaded.')
+
+
+def ask_first_download(what, size, present):
+    """Before a library fetches files from Hugging Face with a downloader of its own."""
+    import gradio as gr
+
+    if not present:
+        may_download(what, size, "huggingface.co", why="This needs the files for")
+        gr.Info(f"Downloading the files for {what}. That can take a while.")
 
 
 def compare_sha256(file_path: str, hash_prefix: str) -> bool:

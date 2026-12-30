@@ -42,6 +42,8 @@ opPatchModelAddDownscale = PatchModelAddDownscale()
 class KohyaHRFixForForge(scripts.Script):
     sorting_priority = 14
 
+    only_for = "unet"
+
     def title(self):
         return "Kohya HRFix Integrated"
 

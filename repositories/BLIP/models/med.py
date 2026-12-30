@@ -612,6 +612,21 @@ class BertModel(BertPreTrainedModel):
             self.encoder.layer[layer].attention.prune_heads(heads)
 
     
+    def invert_attention_mask(self, encoder_attention_mask: Tensor) -> Tensor:
+        """
+        Turns a 1/0 mask over the picture's tokens into the numbers added to the
+        attention scores: 0 to look, the lowest number there is to ignore.
+
+        transformers 5.27 took this out of PreTrainedModel, and without it every
+        caption ended in an AttributeError. The same arithmetic, kept here.
+        """
+        if encoder_attention_mask.dim() == 3:
+            mask = encoder_attention_mask[:, None, :, :]
+        else:
+            mask = encoder_attention_mask[:, None, None, :]
+        mask = mask.to(dtype=self.dtype)  # fp16 compatibility
+        return (1.0 - mask) * torch.finfo(self.dtype).min
+
     def get_extended_attention_mask(self, attention_mask: Tensor, input_shape: Tuple[int], device: device, is_decoder: bool) -> Tensor:
         """
         Makes broadcastable attention and causal masks so that future and masked tokens are ignored.

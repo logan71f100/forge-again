@@ -185,7 +185,6 @@ def configure_opts_onchange():
     # shared.opts.onchange("sd_vae", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_vae.reload_vae_weights)), call=False)
     shared.opts.onchange("sd_vae_overrides_per_model_preferences", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_vae.reload_vae_weights)), call=False)
     shared.opts.onchange("temp_dir", ui_tempdir.on_tmpdir_changed)
-    shared.opts.onchange("gradio_theme", shared.reload_gradio_theme)
     # shared.opts.onchange("cross_attention_optimization", wrap_queued_call(lambda: sd_hijack.model_hijack.redo_hijack(shared.sd_model)), call=False)
     # shared.opts.onchange("fp8_storage", wrap_queued_call(lambda: sd_models.reload_model_weights()), call=False)
     # shared.opts.onchange("cache_fp16_weight", wrap_queued_call(lambda: sd_models.reload_model_weights(forced_reload=True)), call=False)
@@ -193,23 +192,9 @@ def configure_opts_onchange():
 
 
 def setup_middleware(app):
-    from modules.gradio_frontend_patches import NoCachePatchedAssets
-
-    # No GZipMiddleware: gradio's own BrotliMiddleware already compresses what
-    # it serves, and the GZip this used to add never ran (see below), so
-    # enabling it now would only put a new layer in front of the SSE stream.
-    if not any(m.cls is NoCachePatchedAssets for m in app.user_middleware):
-        # patched gradio bundles must not be served from a stale browser cache
-        app.user_middleware.insert(0, starlette.middleware.Middleware(NoCachePatchedAssets))
     configure_cors_middleware(app)
-
-    # Starlette builds its middleware stack ONCE, at lifespan startup -- which on
-    # a launched gradio app has already happened when this runs. The old
-    # `app.build_middleware_stack()` here built a new stack and threw it away,
-    # so none of these changes ever served a request: gradio's CORS policy
-    # (any origin, with credentials, for a non-localhost Host) stayed live and
-    # --cors-allow-origins was ignored. Install the rebuilt stack; an app that
-    # has not started yet builds it lazily from user_middleware.
+    # Starlette builds its middleware stack once, when the server starts, which has
+    # already happened here: without this line the change would never be used.
     if getattr(app, "middleware_stack", None) is not None:
         app.middleware_stack = app.build_middleware_stack()
 

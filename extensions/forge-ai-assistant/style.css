@@ -183,6 +183,14 @@
     white-space: pre-wrap;
 }
 
+.fai-think summary {
+    cursor: pointer;
+}
+
+.fai-think[open] summary {
+    margin-bottom: 4px;
+}
+
 .fai-sys {
     align-self: center;
     background: none;
@@ -242,62 +250,4 @@
 .fai-send {
     font-size: 15px;
     padding: 5px 10px;
-}
-
-/* Session tools in Forge's top bar: restore button with the profile
-   dropdown + save button stacked underneath */
-#fai-session-tools {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 16px;
-    flex: 1 0 100% !important;
-}
-
-#fai-restore-session {
-    flex: 1;
-    padding: 3px 12px;
-    background: #32323e;
-    color: #ddd;
-    border: 1px solid #4a4a5a;
-    border-radius: 6px;
-    font-size: 12px;
-    cursor: pointer;
-    white-space: nowrap;
-}
-
-#fai-restore-session:hover {
-    background: #3e3e4c;
-}
-
-.fai-profile-row {
-    display: flex;
-    gap: 3px;
-}
-
-#fai-profile-select {
-    flex: 1;
-    min-width: 0;
-    width: 180px;
-    background: #1c1c24;
-    color: #ccc;
-    border: 1px solid #4a4a5a;
-    border-radius: 6px;
-    padding: 2px 4px;
-    font-size: 11px;
-    cursor: pointer;
-}
-
-#fai-profile-save, #fai-profile-delete, #fai-clear-session {
-    flex: none;
-    padding: 2px 8px;
-    background: #32323e;
-    color: #ddd;
-    border: 1px solid #4a4a5a;
-    border-radius: 6px;
-    font-size: 12px;
-    cursor: pointer;
-}
-
-#fai-profile-save:hover, #fai-profile-delete:hover, #fai-clear-session:hover {
-    background: #3e3e4c;
 }

@@ -3,24 +3,6 @@
 # by lllyasviel
 # Commercial Use is not allowed. (Contact us for commercial use.)
 
-import gradio.component_meta
-
-
-create_or_modify_pyi_org = gradio.component_meta.create_or_modify_pyi
-
-
-def create_or_modify_pyi_org_patched(component_class, class_name, events):
-    try:
-        if component_class.__name__ == 'LogicalImage':
-            return
-        return create_or_modify_pyi_org(component_class, class_name, events)
-    except:
-        return
-
-
-gradio.component_meta.create_or_modify_pyi = create_or_modify_pyi_org_patched
-
-
 import os
 import json
 import uuid
@@ -31,6 +13,7 @@ import numpy as np
 import tempfile
 from PIL import Image, ImageOps
 from io import BytesIO
+from gradio import files
 from gradio.context import Context
 from functools import wraps
 
@@ -39,26 +22,9 @@ from modules.shared import opts
 canvas_js_root_path = os.path.dirname(__file__)
 
 
-# gradio 6 moved the static-file route from /file= to /gradio_api/file=;
-# the old prefix 404s, which silently broke the whole ForgeCanvas (JS+CSS
-# never loaded -> ForgeCanvas undefined everywhere, eager and lazy).
-def web_js(file_name):
-    full_path = os.path.join(canvas_js_root_path, file_name)
-    return f'<script src="gradio_api/file={full_path}?{os.path.getmtime(full_path)}"></script>\n'
-
-
-def web_css(file_name):
-    full_path = os.path.join(canvas_js_root_path, file_name)
-    return f'<link rel="stylesheet" href="gradio_api/file={full_path}?{os.path.getmtime(full_path)}">\n'
-
-
 DEBUG_MODE = False
 
 canvas_html = open(os.path.join(canvas_js_root_path, 'canvas.html'), encoding='utf-8').read()
-canvas_head = ''
-canvas_head += web_css('canvas.css')
-canvas_head += web_js('canvas.min.js')
-canvas_head += web_js('canvas_lazy_init.js')
 
 
 def image_to_base64(image_array, numpy=True):
@@ -92,7 +58,8 @@ def base64_to_image(base64_str, numpy=True):
 # an image src. Base64 stays accepted both ways as the fallback.
 
 FORGE_FILE_PREFIX = 'forge-file:'
-FILE_URL_MARKER = '/gradio_api/file='
+# without a leading slash, so that it also works under --subpath
+FILE_URL_MARKER = 'gradio_api/file='
 
 _canvas_temp_dir = None
 
@@ -124,7 +91,8 @@ def _marker_to_path(payload):
     else:
         return None
     path = os.path.realpath(path.strip())
-    if not any(path.startswith(d + os.sep) or path == d for d in _allowed_marker_dirs()):
+    ours = files.readable(path)      # an unchanged picture keeps its own file
+    if not ours and not any(path.startswith(d + os.sep) or path == d for d in _allowed_marker_dirs()):
         print(f'[forge-canvas] rejecting marker outside gradio temp dirs: {path[:120]}')
         return None
     return path if os.path.isfile(path) else None
@@ -157,6 +125,7 @@ class LogicalImage(gr.Textbox):
                 return None
             try:
                 pil = Image.open(path)
+                files.loaded(path)
                 pil = ImageOps.exif_transpose(pil)
                 pil = pil.convert("RGBA")
             except Exception as e:
@@ -181,6 +150,9 @@ class LogicalImage(gr.Textbox):
         try:
             image = Image.fromarray(value) if self.numpy else value
             image = image.convert("RGBA")
+            same = files.same_picture(image)
+            if same:
+                return FILE_URL_MARKER + same
             fd, path = tempfile.mkstemp(suffix='.png', dir=_get_canvas_temp_dir())
             with os.fdopen(fd, 'wb') as f:
                 image.save(f, format='PNG')

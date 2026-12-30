@@ -2,9 +2,9 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "forge-again"
 abstract: >-
-  A modernized fork of Stable Diffusion WebUI Forge, ported to Gradio 6,
-  Python 3.12 and current PyTorch / HuggingFace releases, with a
-  self-bootstrapping launcher and a built-in vision-LLM assistant.
+  A modernized fork of Stable Diffusion WebUI Forge, ported to
+  Python 3.12 and current PyTorch / HuggingFace releases, with a web UI of its
+  own, a self-bootstrapping launcher and a built-in vision-LLM assistant.
 authors:
   - name: "logan71f100"
 url: "https://github.com/logan71f100/forge-again"
