@@ -34,9 +34,10 @@ _secret = secrets.token_bytes(32)       # sign-ins last until the program is clo
 
 
 class Login:
-    """Everything behind these addresses needs a signed-in user. The API keeps its own --api-auth."""
+    """Everything behind these addresses needs a signed-in user: the page, its files and the
+    assistant, whose notes, profiles and model only the page asks for. The API keeps its own --api-auth."""
     COOKIE = "forge-login"
-    GUARDED = ("/fast", "/gradio_api", "/file=", "/upload", "/internal", "/sd_extra_networks")
+    GUARDED = ("/fast", "/gradio_api", "/file=", "/upload", "/internal", "/sd_extra_networks", "/forge-ai")
 
     def __init__(self, users):
         self.users = dict(users)

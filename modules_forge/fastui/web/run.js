@@ -175,6 +175,7 @@ F.onRunEnded = function(tab, cancelled) {
     if (!cancelled) F.chime();
     if (!cancelled && document.hidden && window.Notification?.permission === "granted") F.guard("notify", () => new Notification("Your image is finished."));
     recentRuns();
+    if (/^(txt|img)2img$/.test(tab)) F.countTokens(tab);        // it is not counted during a run
     if (F.runAgain === tab) {
         F.runAgain = null;
         soon(() => F.generate(tab));

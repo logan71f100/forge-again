@@ -23,7 +23,7 @@ traffic. That is what this repo now ships.
 
 ## Ships in this repo
 
-### First Block Cache (txt2img / img2img accordion, all models)
+### First Block Cache (Speed boost in the top bar, all models)
 
 Runs only the first transformer block (Flux, Chroma) or the first UNet stage
 (SD1.x, SD2.x, SDXL). If its output moved less than a threshold since the last

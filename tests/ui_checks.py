@@ -123,6 +123,16 @@ def run(base, record, can_generate=True):
             p.js("F.pointOut('#{tab}_controlnet')")
             record("an error points at its control", p.js("document.getElementById('txt2img_controlnet').classList.contains('pointed-out')"))
 
+        def assistant(p):
+            p.page.click("#assistant")
+            p.page.wait_for_selector(".fai-input", state="visible")
+            p.page.wait_for_timeout(500)
+            cut = p.js("""(() => { const box = document.getElementById('fai-panel').getBoundingClientRect();
+                return [...document.querySelectorAll('#fai-panel button, #fai-panel select, #fai-panel textarea')].filter(e => e.offsetWidth)
+                    .filter(e => { const r = e.getBoundingClientRect(); return r.right > box.right + 1 || r.left < box.left - 1; })
+                    .map(e => e.className + ' ' + e.textContent.slice(0, 12)); })()""")
+            record("every button of the assistant is inside its window", not cut, str(cut))
+
         def every_tab(p):
             for name in TABS:
                 p.tab(name)
@@ -264,14 +274,17 @@ def run(base, record, can_generate=True):
             record("Interrupt leaves the running picture alone", p.js("F.isRunning()"), str(p.said()))
             done = p.until("F.comp('txt2img_gallery').value?.length > 0 && !F.isRunning()", seconds=240)
             record("the running picture is finished", done and "Steps: 60" in p.js("document.getElementById('html_info_txt2img').textContent"), str(p.said()))
+            q.page.fill("#txt2img_prompt textarea", "one two three four")
             q.page.click("#txt2img_generate")
             record("the next picture is made as usual", q.until("F.comp('txt2img_gallery').value?.length > 0 && !F.isRunning()", seconds=240), str(q.said()))
+            counted = q.until("document.getElementById('txt2img_token_counter').textContent.trim() === '4/75'", seconds=8)
+            record("the prompt is counted after a run that began right away", counted, q.js("document.getElementById('txt2img_token_counter').textContent"))
             errors.extend(q.errors)
             q.close()
 
         # ------------------------------------------------------------ run
 
-        groups = [typing, last_session, panels, every_tab, *map(send, ("txt2img", "img2img", "inpaint", "extras")), canvas, words, networks, modes, profiles]
+        groups = [typing, last_session, panels, assistant, every_tab, *map(send, ("txt2img", "img2img", "inpaint", "extras")), canvas, words, networks, modes, profiles]
         if can_generate:
             groups.append(generate)
         for group in groups:

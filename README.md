@@ -4,36 +4,61 @@
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE.txt)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)
 
-A modernized fork of [Stable Diffusion WebUI Forge](https://github.com/lllyasviel/stable-diffusion-webui-forge), ported to the current Python and Hugging Face libraries, with a web UI of its own, and packaged to be deployable from a single script. Like the original Forge, this project targets **lower-end, VRAM-constrained hardware**: memory management is tuned so that big models (including Flux) run well on consumer cards — quantized GGUF checkpoints, automatic CPU-swap for weights that don't fit, hardware-aware low-bits storage, and a per-run inference reserve that adapts to your card and resolution instead of assuming a datacenter GPU.
+**Stable Diffusion, SDXL, Flux and Chroma on your own graphics card, with a fast web page and a one-file install.**
+
+forge-again is a fork of [Stable Diffusion WebUI Forge](https://github.com/lllyasviel/stable-diffusion-webui-forge) with a web UI of its own instead of Gradio, on current Python and Hugging Face libraries. Like the original, it is made for **ordinary graphics cards with little memory**: big models run on an 11 GB card, because weights that do not fit are swapped to system RAM and the memory kept free for each run follows your card and the picture size.
+
+- **A page that stays fast.** No Gradio. A click is handled in the browser unless the server is needed.
+- **Nothing gets lost.** Refresh the page or lose the network, and the running picture is still there. Your settings also survive a restart of the server.
+- **One command to install.** Run `start.bat` (or `start.sh`) and it sets up everything it needs, Python included.
+- **An assistant that uses the page for you.** It runs on your own machine and can change settings, write prompts, generate and judge the result.
 
 ## Screenshots
 
-![The txt2img UI running on epiCRealism XL](docs/images/ui-overview.png)
-*The main UI — the SD / XL / Flux mode switch, the full tab set, and all the generation controls.*
+![The txt2img tab with a finished picture](docs/images/ui-overview.png)
+*The main page: SD 1.5, SDXL and Flux are one click apart, and only the settings that work with the chosen model are shown.*
 
-![The built-in AI copilot](docs/images/ai-assistant.png)
-*The AI assistant reads every control, critiques your images, and edits the prompt itself — and hibernates itself to system RAM to hand its VRAM back to Forge for generating, then wakes (~1.5 s) with its context intact to keep helping.*
+![The assistant changing the prompt](docs/images/ai-assistant.png)
+*The assistant changes the prompt and generates. It moves itself out of the card's memory while a picture is made, then comes back with the conversation intact.*
 
 ![The Replacer tab](docs/images/replacer.png)
-*Replacer — detection-prompt masking + inpainting in one tab; here, detecting a shirt and swapping it.*
+*Replacer: name a thing in the picture, say what should be there instead, and it finds, masks and repaints it.*
 
 ## Features
 
-Everything upstream Forge / A1111 does — txt2img, img2img, inpainting/outpainting, integrated ControlNet, LoRA / Textual Inversion / hypernetworks, hires fix, X/Y/Z plot, prompt attention syntax, styles, the Extras upscalers/face restoration, a full REST API, and the extension ecosystem. See the [A1111 feature showcase](https://github.com/AUTOMATIC1111/stable-diffusion-webui/wiki/Features) for the long list; below is only what this fork changes.
+Everything Forge and A1111 do is here: txt2img, img2img, inpainting and outpainting, ControlNet, LoRA, textual inversion, hires fix, X/Y/Z plot, prompt weights, styles, the Extras upscalers and face restoration, a full REST API, and extensions. The [A1111 feature showcase](https://github.com/AUTOMATIC1111/stable-diffusion-webui/wiki/Features) has the long list. What follows is what this fork adds or changes.
 
 ## What's different from upstream Forge
 
-- **Its own web UI, without Gradio** (upstream: Gradio 4.40). The page is served by Forge itself: it opens quickly, a click on a control stays in the browser unless the server is needed, pictures are sent once, and a lost connection or a server restart picks up where it left off. Scripts and extensions still write `import gradio as gr` to declare their controls; Forge answers to that name (`modules_forge/fastui/`).
-- **Modern stack**: Python 3.12, torch 2.13 (cu126), transformers 5, numpy 2, Pillow 12, diffusers 0.43.
-- **Self-bootstrapping**: `start.bat` downloads a portable Python, builds the venv, installs everything, and launches — a fresh clone needs no system Python and no manual setup. Re-runs are idempotent.
-- **Per-mode UI system** (`sd` / `xl` / `flux`): one click switches checkpoint, VAE/text-encoder modules, UI defaults, and prompt presets — **in place, without restarting** the server.
-- **Tabs built when they are first opened**, for a faster start and a lighter page.
-- **Runs survive the page.** A generation belongs to the server, not to the browser tab: refresh the page, lose the network or leave the tab in the background, and the picture is still there when you come back.
-- **Failures explain themselves.** Recognizable errors map to a plain-language tip that highlights the control at fault, and per-run hints (a flash-LoRA at the wrong CFG, a reserve that had to be clipped) appear under the image. Both are registries — `modules/error_tips.py` and `modules/generation_hints.py` — so a new case is one `register_tip()` / `@rule` away rather than a change to the generation path.
-- **Hardware-aware "Diffusion in Low Bits"**: on *Automatic*, the loader consults your GPU at model load — if the fp16 weights can't fit in VRAM and the platform supports it (NVIDIA), it stores the model in float8 automatically; models that fit stay at full quality. Pre-quantized checkpoints (GGUF/nf4/fp4) always keep their native format — a conflicting manual low-bits selection is ignored instead of crashing — and LoRAs on GGUF quant types that can't be re-quantized (e.g. Q6_K) fall back to online fp16 LoRA automatically instead of erroring.
-- **Included extensions** (see credits): Replacer (with per-mode prompt-chip presets editable in Settings, batch modes) and Segment Anything (transformers-5 compatible).
-- **Session memory**: the page remembers its settings by itself. A refresh or a restarted server changes nothing on screen, and in a new window **Restore last session** puts back what you had. **Presets** at the top of the page save the current settings under a name; profiles from earlier versions are listed there too.
-- **AI assistant extension**: a chat panel that can read and drive the whole UI (set any control, run generations, judge results) through a local vision LLM served by [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`. **Works out of the box**: a patched `llama-server` build (Windows/CUDA, with the `/sleep` + `/wake` endpoints that let the LLM free its VRAM while Forge generates) is bundled in `forge-llm/`, and the vision model (Qwen3.8 9B, ~7.5 GB) **downloads automatically on first launch** to `models/llm/`. Set `FORGE_NO_LLM=1` before launching to skip that download if you don't want the assistant. Everything — provider, model, task guidance, all paths — is configurable under Settings → AI Assistant; you can point it at a different GGUF, your own `llama-server`, or the Claude API instead. On Linux/macOS the launcher **builds the patched server automatically on first run** (needs `git`, `cmake` and a C compiler; skipped gracefully if absent) — CUDA on NVIDIA, Vulkan on AMD, Metal on macOS. Verified on an AMD iGPU: the Vulkan build serves completions and the `/sleep`+`/wake` hibernate cycle preserves the KV cache. The **source patch and build instructions remain in [`forge-llm/patches/`](forge-llm/patches)** if you'd rather build manually or audit what the bundled Windows binary does.
+### The page
+
+- **Its own web UI, without Gradio** (upstream: Gradio 4.40). Forge serves the page itself. Tabs are built when they are first opened, and pictures are sent once.
+- **Runs belong to the server, not to the browser tab.** Refresh the page or lose the connection, and the picture is still there when you come back. Interrupt and Esc stop the picture of the tab you are on, not somebody else's.
+- **Settings are remembered.** A refresh changes nothing on screen, **Restore last session** brings them back in a new window, and **Presets** save them under a name. Profiles from earlier versions are listed there too.
+- **Modes** (SD 1.5, SDXL, Flux): one click switches the model, its VAE and text encoders, and the defaults, without a restart.
+- **Only the settings that do something.** What the chosen model ignores is hidden.
+- **Errors explain themselves.** Known errors get a plain tip and point at the control at fault, and hints under the picture say when a setting works against you. Both are lists that are easy to add to: `modules/error_tips.py` and `modules/generation_hints.py`.
+- **Extensions keep working** if they build their controls with `import gradio as gr`: Forge answers to that name (`modules_forge/fastui/`). [PORTING.md](PORTING.md) says what is and is not covered.
+
+### ControlNet
+
+- **Works with Flux and Chroma** as well as SD 1.5 and SDXL.
+- **Asks before it downloads.** Choose a function whose model is missing, and it offers a recommended one. Nothing is fetched for functions you never use, and your own models work as before.
+
+### Models and memory
+
+- **Low-bits storage follows your card.** On *Automatic*, a model that cannot fit in fp16 is stored as float8, and one that fits keeps full quality. Checkpoints that are already quantized (GGUF, nf4, fp4) keep their own format, and LoRAs also work on GGUF types that cannot be re-quantized.
+- **Speed boost** (First Block Cache) in the top bar, on by default in Flux mode. See [docs/performance.md](docs/performance.md).
+
+### Included tools
+
+- **Assistant**: a chat panel that reads and drives the page through a vision model on your own machine, served by [llama.cpp](https://github.com/ggml-org/llama.cpp). On Windows with an NVIDIA card it works out of the box: a patched `llama-server` is in `forge-llm/`, with the `/sleep` and `/wake` calls that free its memory while Forge generates. Linux and macOS build it on the first run (needs `git`, `cmake` and a C compiler, and is skipped without them): CUDA on NVIDIA, Vulkan on AMD, Metal on macOS. The model (Qwen3.8 9B, ~7.5 GB) downloads on the first launch; set `FORGE_NO_LLM=1` beforehand if you do not want it. Settings → AI Assistant lets you use another GGUF, your own server or the Claude API. The [patch and build instructions](forge-llm/patches) are included.
+- **Replacer** with batch modes and prompt chips you can edit, and **Segment Anything**, which it uses to find things. See the credits.
+
+### Under the hood
+
+- **Current libraries**: Python 3.12, torch 2.13 (cu126), transformers 5, numpy 2, Pillow 12, diffusers 0.44.
+- **Installs itself**: the launcher downloads a portable Python, builds the environment and starts. A fresh clone needs no Python on the system, and running it again skips what is done.
 
 ## Performance
 
@@ -135,7 +160,7 @@ Commonly useful extras (`venv\Scripts\python.exe launch.py --help` lists everyth
 
 | argument | effect |
 |---|---|
-| `--gradio-auth user:pass` | password-protect the UI |
+| `--gradio-auth user:pass` | password-protect the UI (the name is kept from earlier versions) |
 | `--api-auth user:pass` | password-protect the API |
 | `--device-id 1` | pick a specific GPU |
 | `--theme dark` / `--theme light` | force UI theme |
