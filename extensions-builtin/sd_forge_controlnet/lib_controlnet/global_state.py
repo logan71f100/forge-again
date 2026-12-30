@@ -102,12 +102,34 @@ def get_filtered_preprocessor_names(tag):
     return list(get_filtered_preprocessors(tag).keys())
 
 
+# One "union" model takes all of these, though its name does not list them.
+UNION_TAGS = ('Canny', 'Depth', 'OpenPose', 'SoftEdge', 'Lineart', 'Scribble', 'Tile')
+
+
+def made_for(name):
+    """The mode a control model is for, as far as its name tells."""
+    name = name.lower()
+    return 'flux' if 'flux' in name else 'xl' if 'xl' in name else 'sd'
+
+
 def get_filtered_controlnet_names(tag):
+    if tag == 'All':
+        return controlnet_names
     filtered_preprocessors = get_filtered_preprocessors(tag)
     model_filename_filters = []
     for p in filtered_preprocessors.values():
         model_filename_filters += p.model_filename_filters
-    return [x for x in controlnet_names if x == 'None' or any(f.lower() in x.lower() for f in model_filename_filters)]
+    found = [x for x in controlnet_names if x != 'None' and (any(f.lower() in x.lower() for f in model_filename_filters) or tag in UNION_TAGS and 'union' in x.lower())]
+    # The first one gets chosen: put those that fit the current mode in front.
+    mode = getattr(shared.opts, 'forge_preset', None)
+    found.sort(key=lambda x: made_for(x) != mode)
+    return (['None'] if 'None' in controlnet_names else []) + found
+
+
+def get_default_controlnet_name(tag):
+    """The first model that fits the current mode. One for another mode would only fail."""
+    mode = getattr(shared.opts, 'forge_preset', None)
+    return next((x for x in get_filtered_controlnet_names(tag) if x != 'None' and (made_for(x) == mode or mode not in ('sd', 'xl', 'flux'))), 'None')
 
 
 def update_controlnet_filenames():
@@ -154,15 +176,7 @@ def select_control_type(
         filtered_model_list.append("None")
 
     assert len(filtered_model_list) > 0, "'None' model should always be available."
-    if len(filtered_model_list) == 1:
-        default_model = "None"
-    else:
-        default_model = filtered_model_list[1]
-        for x in filtered_model_list:
-            if "11" in x.split("[")[0]:
-                default_model = x
-                break
-
+    default_model = get_default_controlnet_name(control_type)
     return (
         get_filtered_preprocessor_names(control_type),
         filtered_model_list,

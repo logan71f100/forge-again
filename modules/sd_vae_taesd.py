@@ -9,8 +9,10 @@ import torch
 import torch.nn as nn
 
 from modules import devices, paths_internal, shared
+from modules.util import load_file_from_url
 
 sd_vae_taesd_models = {}
+not_available = set()     # could not be downloaded; not tried again until a restart
 
 
 def conv(n_in, n_out, **kwargs):
@@ -98,10 +100,7 @@ class TAESDEncoder(nn.Module):
 
 def download_model(model_path, model_url):
     if not os.path.exists(model_path):
-        os.makedirs(os.path.dirname(model_path), exist_ok=True)
-
-        print(f'Downloading TAESD model to: {model_path}')
-        torch.hub.download_url_to_file(model_url, model_path)
+        load_file_from_url(model_url, model_dir=os.path.dirname(model_path), file_name=os.path.basename(model_path), ask=False)     # small, and part of every run
 
 
 def decoder_model():
@@ -118,7 +117,14 @@ def decoder_model():
 
     if loaded_model is None:
         model_path = os.path.join(paths_internal.models_path, "VAE-taesd", model_name)
-        download_model(model_path, 'https://github.com/madebyollin/taesd/raw/main/' + model_name)
+        if model_name in not_available:
+            return None
+        try:
+            download_model(model_path, 'https://github.com/madebyollin/taesd/raw/main/' + model_name)
+        except Exception as e:      # only the live preview needs it, which has a coarser way as well
+            not_available.add(model_name)
+            print(f'The live preview will be coarser: {model_name} could not be downloaded ({e})')
+            return None
 
         if os.path.exists(model_path):
             loaded_model = TAESDDecoder(model_path)

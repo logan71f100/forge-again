@@ -1,5 +1,7 @@
 import json, os, re, sys
 
+from modules.json_file import write_json
+
 # Deployable/isolated: config files live in THIS project dir (not a hardcoded
 # F:\forge); model paths come from MODELS_DIR (env, default the shared models).
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -231,7 +233,7 @@ def write_mode_files(mode, here=None):
     c["replacer_detection_prompt_examples"] = ex["det"]
     c["replacer_positive_prompt_examples"] = ex["pos"]
     c["replacer_negative_prompt_examples"] = ex["neg"]
-    json.dump(c, open(cp, "w", encoding="utf-8"), indent=4)
+    write_json(cp, c, indent=4)
 
     # saved-mode marker (launcher/radio restart into same mode + start.bat reads it for --ckpt-dir)
     open(os.path.join(here, "current_mode.txt"), "w").write(mode)
@@ -265,7 +267,7 @@ def write_mode_files(mode, here=None):
         u["txt2img/Denoising strength/value"] = m["hires_denoise"]
         u["txt2img/Upscaler/value"] = _hires_upscaler()
         u = {k: v for k, v in u.items() if not k.startswith("Replacer/")}
-        json.dump(u, open(up, "w", encoding="utf-8"), indent=4)
+        write_json(up, u, indent=4)
 
     # 3) mode_profile.json -> Replacer defaults (+ current mode marker)
     write_mode_profile(mode, here)

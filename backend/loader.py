@@ -541,6 +541,8 @@ def forge_loader(sd, additional_state_dicts=None):
             estimated_config.unet_config[x] = GuessChroma.unet_extra_config[x]
         for x in GuessChroma.unet_remove_config:
             del estimated_config.unet_config[x]
+        if not state_dicts.get('text_encoder_2'):
+            raise ValueError('Chroma needs its text encoder: choose a T5 file (t5xxl) and a VAE (ae.safetensors) in "VAE / Text Encoder" at the top of the page.')
         state_dicts['text_encoder'] = state_dicts['text_encoder_2']
         del state_dicts['text_encoder_2'] 
     repo_name = estimated_config.huggingface_repo
@@ -603,5 +605,4 @@ def forge_loader(sd, additional_state_dicts=None):
         if any(isinstance(estimated_config, x) for x in M.matched_guesses):
             return M(estimated_config=estimated_config, huggingface_components=huggingface_components)
 
-    print('Failed to recognize model type!')
-    return None
+    raise ValueError('Failed to recognize model type!')

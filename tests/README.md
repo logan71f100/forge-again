@@ -13,9 +13,9 @@ run-tests.bat                          # Windows, everything
 python tests/run_tests.py              # everything (~5 min)
 python tests/run_tests.py --static     # tier 1 only (~1 s)
 python tests/run_tests.py --boot       # tier 2 only
-python tests/run_tests.py --ui         # tier 3 only (browser; needs playwright)
-python tests/run_tests.py --gpu        # tier 4 only (needs a free GPU)
-python tests/run_tests.py --clean      # tier 5 only
+python tests/run_tests.py --ui         # tier 5 only (browser; needs playwright)
+python tests/run_tests.py --gpu        # tier 3 only (needs a free GPU)
+python tests/run_tests.py --clean      # tier 4 only
 python tests/run_tests.py --quick      # static + clean, no server start
 python tests/run_tests.py --all-modes  # also generate in every mode (a minute each)
 python tests/run_tests.py --deep       # also exercise the portable-git bootstrap
@@ -43,7 +43,7 @@ everything at the end.
 | `classify` | The model downloader sorting a file into the wrong folder. Cases include the real regressions: `Kataragi_inpaintXL` (a ControlNet the "xl" rule used to claim as a checkpoint), `ae.safetensors` (the Flux VAE, which contains no "vae"), and the `JuggernautXL`-style names that broke when the XL match was made too strict. |
 | `error-tips` | A recognizable runtime error losing its plain-language tip, and the tip losing the field it highlights. |
 | `hints` | The `generation_hints` rule registry and `error_tips.register_tip` staying usable — these exist so failure messages can be extended without touching the generation path. |
-| `session` | The saved session growing back into a copy of the whole page. Asserts the pruning drops values that only look different from their `ui-config.json` default (`"1"` vs `1.0`, a slider quantized to its step, an empty multiselect vs `[]`), drops a tab nothing was configured in — restoring one *builds* it in gradio 6 — and never alters or loses a value the user actually changed. |
+| `session` | The saved session growing back into a copy of the whole page. Asserts the pruning drops values that only look different from their `ui-config.json` default (`"1"` vs `1.0`, a slider quantized to its step, an empty multiselect vs `[]`), drops a tab nothing was configured in (restoring one *builds* it), and never alters or loses a value the user actually changed. |
 | `filesafety` | The downloader's move/delete escaping their folder or clobbering files. Asserts path traversal is rejected, a move never overwrites an existing destination, and delete removes exactly the target. |
 | `dl-e2e` | The download path end to end: actually fetches a file and confirms it lands in the right folder. |
 
@@ -103,51 +103,33 @@ server session is shared, so the checkpoint load is paid once.
 | `release` | Boots the server from a `git archive` export — no `.git`, no dev files — which is what a downloader actually runs. Verified to fail when the "fatal: not a git repository" fix is reverted. Note it exports **committed HEAD**, so an uncommitted fix looks broken here. |
 | `gitboot` | `--deep` only: fetches portable git with git hidden and clones with it. |
 
-## Tier 5 — UI (~3 min, browser)
+## Tier 5 — UI (browser)
 
-Drives the real UI through Playwright (`pip install playwright && playwright
-install chromium`; the tier skips itself if it isn't installed). This is where
-this fork's recurring bugs live: gradio 6 mounts tabs on demand, so a control
-can exist, look normal, and quietly ignore every click.
+Uses the page through Playwright (`pip install playwright && playwright install
+chromium`; the tier skips itself if it isn't installed). The checks are in
+[`ui_checks.py`](ui_checks.py), which can also be pointed at a server that is
+already running: `python tests/ui_checks.py http://127.0.0.1:7860`.
 
-| Check | Catches |
+| Group | Catches |
 |---|---|
-| `page loads and hydrates` | A page that renders but never wires up. |
-| `prompt accepts input` | The most basic control losing its value. |
-| `send-to builds an unopened destination` | Send-to targeting a tab that hasn't been built yet — and the same thing from a **second** page session, which is what broke when process-wide paste registries kept the first session's dead component ids. |
-| `Settings / Extensions / Extras / Img2img render` | A tab failing to build at all. |
-| `hires-fix accordion toggles` | An InputAccordion that stops responding. |
-| `lazy tab controls are interactive` | The whole of img2img coming up non-interactive — gradio infers `interactive` from event wiring, which a `gr.render` body doesn't have yet. |
-| `session capture survives a tab switch` | The assistant's session capture missing values changed on a tab you have since left, or a nested tab selection ("Resize to / Resize by") it cannot see at all. Asserts the values reach `last_session.json` **on disk**. |
-| `restore re-selects a nested tab` | Restore putting settings back but not the tab selection that decides which of them the backend uses. |
-| `resize-mode radio responds` | A radio inside a lazily-built tab not toggling. |
-| `img2img canvas syncs an upload` | ForgeCanvas not writing the upload into the component value the backend reads. |
-| `detect-size reads dimensions` | The detect-size button not reaching the source image. |
-| `mode switch refreshes checkpoint list` | The sd/xl/flux switch not re-scanning, in both directions. |
-| `attributed error highlights its control` | An error losing the control it points at. |
-| `no new JavaScript errors` | Console errors beyond a known baseline. The baseline counts one instance per page load, so a check that reloads legitimately raises the count. |
-| `get_tab_index returns the real sub-tab` | Sub-tab index drift, which silently sends a generation to the wrong mode. |
-| `extra-networks search filters` | The Lora/Checkpoints search box vanishing or not filtering. |
+| `typing`, `last_session` | A control that loses its value, and settings that are gone after a refresh or in a new window. |
+| `panels` | A panel such as Hires. fix that does not switch its feature on and off; an error that does not point at its control. |
+| `every_tab` | A tab that cannot be built, or that comes up with every field disabled. |
+| `Send to ...` | Send-to losing the picture or the settings, for all four destinations, each in a page where that tab was never opened. |
+| `canvas` | A picture that is shown but never reaches the server; detect-size; sub-tab numbers, which decide what kind of img2img runs. |
+| `networks` | Cards missing, or a search that does not filter. |
+| `modes` | The sd/xl/flux switch keeping the size, sampler or checkpoint list of the mode before. |
+| `profiles` | A saved profile that is not applied or cannot be deleted. |
+| `generate` | Pressing Generate without a picture arriving, and two visitors getting each other's. Needs an SD checkpoint. |
 
-**Writing a UI check:** the tier shares ONE page across every check, so anything
-you leave behind lands on a later one — and it fails *there*, several checks
-away from the cause. Leaving a nested tab selected unmounts the pane a later
-check clicks in; opening the assistant panel floats it over the right-hand
-controls. End a disruptive check with `page.reload()` and re-open its tab rather
-than unwinding state by hand. Two Playwright traps specific to this UI: gradio
-renders more than one element per tab, so a bare `page.click('#x
-button:text-is("Y")')` trips strict mode, and adding `>> visible=true` then
-matches *nothing*, because headless reports tab-bar buttons as zero-box. Reach
-nested tabs through `page.evaluate` over the tab bar's direct children.
+Every group has a page of its own, so it can leave things as they are. An error in
+the page's scripts anywhere fails `no errors in the page's scripts`.
 
 ## Not covered yet
 
 Deliberate gaps, in rough priority order:
 
 - **Docker image** — building and booting the container as part of the suite.
-- **Generation from the UI** — the UI tier exercises controls, and the GPU tier
-  generates through the API, but nothing clicks Generate and waits for a real
-  image. The background-tab and progress-tracking bugs live in exactly that gap.
 - **Extension surfaces** — Replacer and Segment Anything have their own tabs and
   neither is driven by the UI tier.
 

@@ -48,7 +48,7 @@ onAfterUiUpdate(function () {
 });
 
 
-function replacerGetCurrentSourceImg(dummy_component, isAvoid, needLimit, maxResolutionOnDetection) {
+async function replacerGetCurrentSourceImg(dummy_component, isAvoid, needLimit, maxResolutionOnDetection) {
     const img = gradioApp().querySelector('#replacer_image div div img');
     let maskId = '';
     if (isAvoid) {
@@ -61,6 +61,15 @@ function replacerGetCurrentSourceImg(dummy_component, isAvoid, needLimit, maxRes
         removeButton.click();
     }
     let resImg = img ? img.src : null;
+    if (resImg && !resImg.startsWith('data:')) {
+        // the server decodes a data URL; it does not fetch addresses
+        const blob = await (await fetch(resImg)).blob();
+        resImg = await new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.readAsDataURL(blob);
+        });
+    }
     return [resImg, isAvoid, needLimit, maxResolutionOnDetection];
 }
 

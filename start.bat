@@ -156,7 +156,7 @@ rem --------------------------------------------------------------- configure
 rem Fatal: a failed mode write leaves the UI pointed at the wrong model folder.
 "%VENV%\Scripts\python.exe" "%~dp0set_mode.py" %MODENAME% || goto :fail
 
-rem AI assistant vision model (~18GB, first run only; set FORGE_NO_LLM=1 to skip)
+rem AI assistant vision model (~7.5 GB, first run only; set FORGE_NO_LLM=1 to skip)
 rem Deliberately NOT fatal: a failed or interrupted model download shouldn't
 rem stop Forge itself from starting -- the assistant just stays unavailable.
 "%VENV%\Scripts\python.exe" "%~dp0download_llm.py"

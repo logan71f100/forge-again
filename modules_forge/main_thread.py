@@ -3,6 +3,7 @@
 # By using one single thread to process all major calls, model moving is significantly faster.
 
 
+import contextvars
 import time
 import traceback
 import threading
@@ -23,11 +24,13 @@ class Task:
         self.kwargs = kwargs
         self.result = None
         self.exception = None
+        # gr.Info and the like find the visitor who asked for this run in here
+        self.context = contextvars.copy_context()
 
     def work(self):
         global last_exception
         try:
-            self.result = self.func(*self.args, **self.kwargs)
+            self.result = self.context.run(self.func, *self.args, **self.kwargs)
             self.exception = None
             last_exception = None
         except Exception as e:

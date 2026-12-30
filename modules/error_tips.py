@@ -72,8 +72,8 @@ def _no_model_tip(m: re.Match) -> str:
 # Each entry: (pattern, tip builder, field selector or None).
 # The field selector points at the UI control most likely responsible; the
 # "{tab}" placeholder is resolved client-side to the active tab (txt2img/
-# img2img) by javascript/errorHighlight.js, which outlines the control and
-# scrolls it into view (issue #6). Use None when no single control is at fault.
+# img2img) by the page, which outlines the control and scrolls it
+# into view (issue #6). Use None when no single control is at fault.
 TIPS = [
     (re.compile(r"mat1 and mat2 shapes cannot be multiplied \((\d+)x(\d+) and (\d+)x(\d+)\)"), _matmul_tip,
      "#{tab}_controlnet"),
@@ -94,7 +94,7 @@ def register_tip(pattern, tip, field=None):
     pattern: regex string or compiled pattern matched against the raw error.
     tip:     plain string, or a callable receiving the regex match.
     field:   optional CSS selector for the responsible control ('{tab}' is
-             resolved client-side to the active tab by errorHighlight.js).
+             resolved to the active tab by the page).
     """
     if isinstance(pattern, str):
         pattern = re.compile(pattern)

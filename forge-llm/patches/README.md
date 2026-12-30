@@ -8,8 +8,8 @@ patch to upstream llama.cpp and build it yourself.
 
 ## The problem it solves
 
-The assistant runs a vision LLM locally, on the same GPU Forge generates on. A 30B
-model holds ~10 GB of VRAM, which is VRAM Forge can't use. Unloading the model
+The assistant runs a vision LLM locally, on the same GPU Forge generates on. The
+default 9B model holds ~8 GB of VRAM, which is VRAM Forge can't use. Unloading the model
 frees the memory but throws away the conversation — reloading it takes tens of
 seconds and loses all context.
 
@@ -19,13 +19,13 @@ state into pinned host RAM, and reclaims it on wake. **The KV cache survives the
 cycle**, including image embeddings, so the assistant picks up mid-conversation
 with nothing lost.
 
-Measured on an RTX 2080 Ti (11 GB) with Qwen3-VL-30B:
+Measured on an RTX 2080 Ti (11 GB) with Qwen3.8 9B (Q5_K_M, 64k context):
 
 | | VRAM | time |
 |---|---|---|
-| awake | ~9.8 GB | — |
-| after `/sleep` | ~0.8 GB | ~1.5 s |
-| after `/wake` | ~9.8 GB | ~1.5 s |
+| awake | ~8.7 GB | — |
+| after `/sleep` | ~0.5 GB | ~1.7 s |
+| after `/wake` | ~8.7 GB | ~1.5 s |
 
 ## What it adds
 
@@ -36,22 +36,25 @@ Measured on an RTX 2080 Ti (11 GB) with Qwen3-VL-30B:
   ```
 - **HTTP endpoints** on `llama-server`: `POST /sleep` and `POST /wake`
 - **New files**: `src/llama-hibernate.cpp`, `src/llama-hibernate.h`
-- 16 files changed, ~305 insertions
+- 26 files changed, ~520 insertions
 
-Requests that arrive while the server is asleep are held until it wakes rather than
-failing, and `/slots` reports the sleeping state.
+All memory types are covered: the plain KV cache, sliding-window (iswa), recurrent and
+hybrid. Qwen3.5 and 3.8 are hybrid models, and earlier versions of this patch left their
+cache on the card.
+
+A request that arrives while the server is asleep wakes it, and `/slots` reports the sleeping state.
 
 ## Base revision
 
 The patch applies cleanly to **[ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)
-commit `33ca0dcb9d78c7c3a3b543db4c5fc9182abfe519`** (2026-07-07).
+v1.2.0, commit `7b923e60af99239b876f33c192b736623ab573cf`**.
 
 ## Building
 
 ```bash
 git clone https://github.com/ggml-org/llama.cpp
 cd llama.cpp
-git checkout 33ca0dcb9d78c7c3a3b543db4c5fc9182abfe519
+git checkout 7b923e60af99239b876f33c192b736623ab573cf
 git apply /path/to/forge-again/forge-llm/patches/0001-sleep-wake-vram-hibernate.patch
 ```
 
@@ -66,7 +69,10 @@ cmake --build build --target llama-server -j 8
 
 Set `-DCMAKE_CUDA_ARCHITECTURES` to your GPU: `75` = Turing (20-series), `86` =
 Ampere (30-series), `89` = Ada (40-series), `120` = Blackwell (50-series). The
-shipped Windows binary was built with CUDA 12.8 and MSVC 2019 build tools.
+shipped Windows binary was built with CUDA 12.8 and MSVC 2019 build tools, for any
+processor with AVX2 (`-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON
+-DGGML_F16C=ON -DGGML_BMI2=ON -DGGML_SSE42=ON`). Use the same options when the binary
+is meant for more than the PC it is built on.
 
 **Apple Silicon (Metal)** — the hibernate path is written against a discrete-VRAM
 model and is untested on unified memory:

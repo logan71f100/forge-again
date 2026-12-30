@@ -14,7 +14,6 @@ from einops import rearrange
 from annotator.annotator_path import models_path
 
 import torchvision
-from torchvision.models import MobileNet_V2_Weights
 from torchvision import transforms
 
 COLOR_BACKGROUND = (255,255,0)
@@ -31,7 +30,7 @@ class UNet(nn.Module):
         super(UNet, self).__init__()
         self.NUM_SEG_CLASSES = 7 # Background, hair, face, eye, mouth, skin, clothes
         
-        mobilenet_v2 = torchvision.models.mobilenet_v2(weights=MobileNet_V2_Weights.IMAGENET1K_V1)
+        mobilenet_v2 = torchvision.models.mobilenet_v2(weights=None)     # UNet.pth brings all weights
         mob_blocks = mobilenet_v2.features
         
         # Encoder

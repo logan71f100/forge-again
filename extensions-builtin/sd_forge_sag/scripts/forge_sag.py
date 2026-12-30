@@ -172,6 +172,8 @@ opSelfAttentionGuidance = SelfAttentionGuidance()
 class SAGForForge(scripts.Script):
     sorting_priority = 12.5
 
+    only_for = "unet"
+
     def title(self):
         return "SelfAttentionGuidance Integrated (SD 1.x, SD 2.x, SDXL)"
 

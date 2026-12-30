@@ -1,9 +1,12 @@
-// Forge AI Assistant — floating chat panel wired to a local LLM (text-gen-webui).
+// Forge AI Assistant — floating chat panel wired to a local LLM (llama-server) or Claude.
 // The LLM can read every visible control on the current tab, change values,
 // trigger generation (juggling VRAM automatically), and look at images.
 
 (function () {
     'use strict';
+
+    // The page keeps a record of every control and hands them over by name.
+    const FU = window.fastui;
 
     let messages = [];        // OpenAI-format chat history (system prompt is rebuilt every call)
     let pendingImages = [];   // dataURLs attached to the next user message
@@ -28,7 +31,7 @@
     // Detection settings are the SAM search params — locking them prevents the
     // model from wrecking a good mask by re-tuning it (a repeated failure mode).
     function isDetectionControl(label) {
-        return /detection prompt|box threshold|mask expand|sam|dino/i.test(label);
+        return /detection prompt|box threshold|mask expand|\bsam(?!pl)|segment anything|dino/i.test(label);
     }
 
     // Images and generation history are tracked PER TAB — switching tabs must
@@ -55,7 +58,7 @@
                 // new source image: re-arm the lock (protect the default detection)
                 // and remind the AI to verify before touching it
                 detectionLocked = true;
-                parts.push({ type: 'text', text: '[auto-attached: current source/inpaint image] (detection is LOCKED — verify the mask first; only unlock_detection if the gallery shows it is actually wrong.)' });
+                parts.push({ type: 'text', text: '[attached by the page: the input picture]' });
             } else {
                 // a result we haven't seen = the user ran a generation themselves
                 const tabNow = currentTabName();
@@ -64,8 +67,8 @@
                 if (runEntry) runEntry.img = img;
                 parts.push({
                     type: 'text',
-                    text: `[auto-attached: generation #${rec.n} result (run by the user, tab: ${tabNow})]` +
-                        (rec.diff.length ? ` Settings changed vs the previous run: ${rec.diff.join('; ')}.` : '')
+                    text: `[attached by the page: the newest result, run ${rec.n} on ${tabNow}, made by the user]` +
+                        (rec.diff.length ? ` Changed since the run before: ${rec.diff.map(d => d.length > 300 ? d.slice(0, 300) + '…' : d).join('; ')}.` : '')
                 });
             }
             parts.push({ type: 'image_url', image_url: { url: img } });
@@ -126,108 +129,6 @@
         return el && el.offsetParent !== null && el.getBoundingClientRect().width > 0;
     }
 
-    // Controls inside collapsed accordions (e.g. Replacer's "Advanced options")
-    // are hidden but still fully settable — include them in the scan. Inactive
-    // top-level sub-tabs (img2img vs inpaint vs batch) must stay excluded, but
-    // unit tabs nested inside an accordion (ControlNet Unit 0/1/2) are included.
-    // Set only while CAPTURING (see captureUiSnapshot). A mounted-but-hidden
-    // control still holds a perfectly real value -- mode-gated ones are the
-    // obvious case (Distilled CFG is hidden outside flux). Skipping them on
-    // capture meant their entry was never refreshed, and because snapshots
-    // MERGE, a value captured long ago survived forever: a Distilled CFG since
-    // set to 4 kept restoring as a stale 0.2. Visibility matters for APPLYING a
-    // value (set() reveals first), not for reading one.
-    let scanIncludeHidden = false;
-
-    function scannable(el) {
-        if (!el || el.closest('#fai-panel') || el.closest('.fai-profile-row, .fh-derived')) return false;
-        if (scanIncludeHidden) return true;
-        if (visible(el)) return true;
-        let n = el.parentElement;
-        while (n && n !== document.body) {
-            if (getComputedStyle(n).display === 'none') {
-                return !!n.closest('.gradio-accordion');
-            }
-            n = n.parentElement;
-        }
-        return false;
-    }
-
-    function inCollapsedSection(el) {
-        return !visible(el);
-    }
-
-    // Name of the sub-tab (e.g. "ControlNet Unit 1") an element sits in, and
-    // the nav button that activates it. Buttons and panes align by index.
-    function tabInfoFor(el) {
-        const ti = el.closest('.tabitem');
-        if (!ti) return null;
-        const tabs = ti.closest('.tabs');
-        if (!tabs) return null;
-        // gradio 4: every pane is mounted; buttons and panes align by index
-        const nav = tabs.querySelector('.tab-nav');
-        if (nav) {
-            const items = [...tabs.children].filter(c => c.classList.contains('tabitem'));
-            const btns = [...nav.querySelectorAll('button')];
-            const idx = items.indexOf(ti);
-            if (idx < 0 || !btns[idx]) return null;
-            return {
-                name: btns[idx].textContent.trim(),
-                button: btns[idx],
-                insideAccordion: !!ti.closest('.gradio-accordion'),
-            };
-        }
-        // gradio 6: no .tab-nav; a pane's button can be found by the Forge/extension
-        // id convention (#<paneId>-button), else: only the ACTIVE pane of a tab group
-        // is mounted, so a mounted pane's button is the aria-selected one.
-        const strip = (b) => b.closest('.tabs') === tabs;   // exclude nested tab strips
-        let btn = null;
-        if (ti.id) btn = gradioApp().getElementById(ti.id + '-button');
-        if (!btn) btn = [...tabs.querySelectorAll('[role=tab]')].filter(strip)
-            .find(b => b.getAttribute('aria-selected') === 'true');
-        if (!btn) return null;
-        return {
-            name: btn.textContent.trim(),
-            button: btn,
-            insideAccordion: !!ti.closest('.gradio-accordion'),
-        };
-    }
-
-    // Bring a control on-screen: expand its collapsed accordion and select its
-    // sub-tab. Needed for dropdowns, whose option lists only render when shown.
-    // Accordions a restore had to open in order to reach a control. The user's layout
-    // should come back looking exactly as it was, only with new values in it, so these
-    // are closed again when the pass ends.
-    const openedForRestore = [];
-
-    function closeWhatRestoreOpened() {
-        while (openedForRestore.length) {
-            const acc = openedForRestore.pop();
-            const head = acc.querySelector('.label-wrap');
-            if (!head || !document.contains(acc)) continue;
-            // click only while it is still open, so a box the user (or a later step)
-            // closed in the meantime is never re-opened by us
-            const body = [...acc.children].find(c => c !== head);
-            if (body && body.getBoundingClientRect().height > 8) head.click();
-        }
-    }
-
-    async function revealControl(el) {
-        const acc = el.closest('.gradio-accordion');
-        if (acc && !visible(el)) {
-            const head = acc.querySelector('.label-wrap');
-            if (head && !visible(el)) {
-                head.click();
-                await sleep(300);
-                if (!openedForRestore.includes(acc)) openedForRestore.push(acc);
-            }
-        }
-        if (!visible(el)) {
-            const info = tabInfoFor(el);
-            if (info) { info.button.click(); await sleep(300); }
-        }
-    }
-
     function activeTabRoot() {
         if (typeof get_uiCurrentTabContent === 'function') {
             const t = get_uiCurrentTabContent();
@@ -236,10 +137,7 @@
         return gradioApp();
     }
 
-    // gradio 4 used  #tabs > .tab-nav button  with a .selected class; gradio 6 uses a
-    // .tab-wrapper strip with role=tab + aria-selected. Support both, and exclude
-    // nested tab strips (img2img sub-tabs, ControlNet units) by requiring the button's
-    // enclosing .tabs container to be #tabs itself.
+    // The tabs at the top, not those inside one ("Resize to", ControlNet units).
     function topTabButtons() {
         const tabs = gradioApp().getElementById('tabs');
         if (!tabs) return [];
@@ -257,25 +155,7 @@
     }
 
     async function switchTab(tabName, subtabName) {
-        if (tabName) {
-            const btns = topTabButtons();
-            const want = String(tabName).toLowerCase();
-            const btn = btns.find(b => b.textContent.trim().toLowerCase() === want)
-                || btns.find(b => b.textContent.trim().toLowerCase().includes(want));
-            if (!btn) return `no top-level tab named "${tabName}" (tabs: ${btns.map(b => b.textContent.trim()).join(', ')})`;
-            btn.click();
-            await sleep(400);
-        }
-        if (subtabName) {
-            const subBtns = [...activeTabRoot().querySelectorAll('.tab-nav button, [role=tab]')].filter(visible);
-            const want = String(subtabName).toLowerCase();
-            const sbtn = subBtns.find(b => b.textContent.trim().toLowerCase() === want)
-                || subBtns.find(b => b.textContent.trim().toLowerCase().includes(want));
-            if (!sbtn) return `no sub-tab named "${subtabName}" here (sub-tabs: ${subBtns.map(b => b.textContent.trim()).join(', ')})`;
-            sbtn.click();
-            await sleep(400);
-        }
-        return null;
+        return FU.openTab(tabName, subtabName);
     }
 
     // ------------------------------------------------------ control scan
@@ -283,405 +163,7 @@
     // Builds a registry of every visible input on the current tab:
     // sliders, number fields, textareas, dropdowns, checkboxes, radio groups.
     function scanControls(rootOverride) {
-        const root = rootOverride || activeTabRoot();
-        const controls = [];
-        const seenBlocks = new Set();
-        const seenLabels = {};
-
-        function labelFor(block, fallback) {
-            let txt = '';
-            const lab = block.querySelector('label span, label');
-            if (lab) txt = lab.textContent.trim().split('\n')[0].trim();
-            if (!txt) txt = fallback || '';
-            return txt;
-        }
-
-        // strip session-dependent decorations so labels stay STABLE across
-        // boots: "ControlNet Unit 1[Depth]" -> "ControlNet Unit 1",
-        // "ControlNet Integrated1 unit" (live badge) -> "ControlNet Integrated"
-        function stableName(s) {
-            return s ? s.replace(/\[[^\]]*\]/g, '').replace(/\d+\s*units?$/i, '').replace(/\s+/g, ' ').trim() : s;
-        }
-
-        function register(c) {
-            if (!c.label) return;
-            c.label = stableName(c.label);
-            // prefix with section/unit so short labels like "Enable" are unambiguous:
-            // "ControlNet Unit 1 > Enable", "Advanced options > Denoising", ...
-            const acc = c.el && c.el.closest('.gradio-accordion');
-            let accTitle = acc ? acc.querySelector('.label-wrap span')?.textContent.trim().split('\n')[0].trim() : null;
-            accTitle = stableName(accTitle);
-            const tabRaw = c.el ? tabInfoFor(c.el) : null;
-            const tab = tabRaw && tabRaw.insideAccordion ? tabRaw : null;   // only unit-style tabs, not top-level ones
-            const tabName = tab ? stableName(tab.name) : null;
-            let prefix = null;
-            if (tabName && accTitle && tabName.split(' ')[0] === accTitle.split(' ')[0]) prefix = tabName;
-            else if (tabName) prefix = (accTitle ? accTitle + ' > ' : '') + tabName;
-            else if (accTitle) prefix = accTitle;
-            if (prefix && !c.label.startsWith(prefix)) c.label = prefix + ' > ' + c.label;
-            // A label that is nothing but a positional decoration names no
-            // control. ControlNet's timestep ranges are double-ended sliders
-            // with no <label> of their own, so they arrive as a bare
-            // "(start)"/"(end)"; an unlabelled block can arrive as "Dropdown".
-            // Snapshotting those is pointless -- ui-config has no such key, so
-            // they can never be recognised as defaults, and they are what kept
-            // an untouched img2img tab alive in the session -- and RESTORING
-            // them is actively wrong: the label matches whichever unit's slider
-            // is found first, which with three ControlNet units is a coin toss
-            // into the wrong one. A section prefix rescues the label.
-            if (!prefix && /^(\(start\)|\(end\)|Dropdown)$/.test(c.label)) return;
-            const n = (seenLabels[c.label] || 0) + 1;
-            seenLabels[c.label] = n;
-            if (n > 1) c.label = c.label + ' #' + n;
-            c.id = controls.length;
-            c.hidden = c.el ? inCollapsedSection(c.el) : false;
-            controls.push(c);
-        }
-
-        // sliders (range + paired number input). A block can hold TWO range
-        // inputs (double-ended sliders like ControlNet's Timestep Range) —
-        // register every thumb, not just the first one in the block.
-        const rangeBlocks = [];
-        root.querySelectorAll('input[type="range"]').forEach(r => {
-            if (!scannable(r)) return;
-            const blk = r.closest('.block') || r.parentElement;
-            if (!rangeBlocks.includes(blk)) rangeBlocks.push(blk);
-        });
-        rangeBlocks.forEach(block => {
-            if (seenBlocks.has(block)) return;
-            seenBlocks.add(block);
-            const ranges = [...block.querySelectorAll('input[type="range"]')].filter(scannable);
-            const nums = [...block.querySelectorAll('input[type="number"]')];
-            ranges.forEach((range, idx) => {
-                const num = ranges.length === 1 ? nums[0] : nums[idx];
-                let label = labelFor(block);
-                if (ranges.length > 1) label += idx === 0 ? ' (start)' : (idx === 1 ? ' (end)' : ' #' + (idx + 1));
-                register({
-                    kind: 'slider',
-                    el: range,
-                    label: label,
-                    min: range.min, max: range.max, step: range.step,
-                    get: () => range.value,
-                    set: (v) => {
-                        range.value = v;
-                        if (num) { num.value = v; updateInput(num); }
-                        updateInput(range);
-                    }
-                });
-            });
-        });
-
-        // standalone number inputs (seed etc.)
-        root.querySelectorAll('input[type="number"]').forEach(num => {
-            if (!scannable(num)) return;
-            const block = num.closest('.block') || num.parentElement;
-            if (seenBlocks.has(block)) return;
-            seenBlocks.add(block);
-            register({
-                kind: 'number',
-                el: num,
-                label: labelFor(block, num.placeholder),
-                get: () => num.value,
-                set: (v) => { num.value = v; updateInput(num); }
-            });
-        });
-
-        // textareas (prompts etc.)
-        root.querySelectorAll('textarea').forEach(ta => {
-            if (!scannable(ta)) return;
-            // NEVER touch the ForgeCanvas transport binds. These hidden
-            // textareas are how whole images move between the canvas and the
-            // server (LogicalImage, canvas.py) -- they are a channel, not a
-            // setting, and their contents are a path to one particular upload.
-            //
-            // Capturing them meant restore wrote a stale "forge-file:..."
-            // marker back into the bind. That is not a loadable URL, so the
-            // canvas's img.onload never fires, this.img is never set, and what
-            // gets uploaded instead is an EMPTY canvas. Server-side,
-            // images.flatten() turns fully transparent into
-            // img2img_background_color -- #ffffff -- so the model was handed a
-            // blank white init image and returned white outside the mask and
-            // black inside it. A 100 ms poller in canvas.min.js watches these
-            // for outside changes, which is why it only bit sometimes.
-            if (ta.closest('.logical_image_background, .logical_image_foreground')) return;
-            if (/^forge-file:/i.test(ta.value || '')) return;
-            const block = ta.closest('.block') || ta.parentElement;
-            let label = labelFor(block, ta.placeholder);
-            const bid = block.id || '';
-            if (/neg/i.test(bid) || /negative/i.test(label)) label = label || 'Negative prompt';
-            else if (/prompt/i.test(bid)) label = label || 'Prompt';
-            register({
-                kind: 'text',
-                el: ta,
-                label: label,
-                get: () => ta.value,
-                set: (v) => { ta.value = v; updateInput(ta); }
-            });
-        });
-
-        // single-line text inputs (some extensions use these instead of textareas)
-        root.querySelectorAll('input[type="text"]').forEach(inp => {
-            if (!scannable(inp)) return;
-            if (inp.closest('.gradio-dropdown, .dropdown')) return;   // dropdown filter box, not a field
-            // image-editor internals (brush color "foreground"/"background",
-            // upload paths) are not settings — keep them out of snapshots
-            if (inp.closest('.image-container, .gradio-image, [data-testid*="image"]')) return;
-            const block = inp.closest('.block') || inp.parentElement;
-            if (seenBlocks.has(block)) return;
-            seenBlocks.add(block);
-            register({
-                kind: 'text',
-                el: inp,
-                label: labelFor(block, inp.placeholder),
-                get: () => inp.value,
-                set: (v) => { inp.value = v; updateInput(inp); }
-            });
-        });
-
-        // color pickers
-        root.querySelectorAll('input[type="color"]').forEach(inp => {
-            if (!scannable(inp)) return;
-            if (inp.closest('.image-container, .gradio-image, [data-testid*="image"]')) return;
-            const block = inp.closest('.block') || inp.parentElement;
-            if (seenBlocks.has(block)) return;
-            seenBlocks.add(block);
-            register({
-                kind: 'color',
-                el: inp,
-                label: labelFor(block),
-                get: () => inp.value,
-                set: (v) => { inp.value = v; updateInput(inp); }
-            });
-        });
-
-        // gradio-4 dropdowns (custom combobox; multiselects like Styles show chips).
-        // Matched STRUCTURALLY as well as by class — some builds don't put
-        // .gradio-dropdown on the block, so also catch elem_id *_dropdown and
-        // blocks with a .wrap-inner/ul.options combobox skeleton.
-        root.querySelectorAll('.gradio-dropdown, .dropdown, [id*="_dropdown"], .block:has(.wrap-inner)').forEach(node => {
-            const block = node.classList && node.classList.contains('block') ? node : (node.closest('.block') || node);
-            if (!scannable(block) || seenBlocks.has(block)) return;
-            // a WRAPPER block containing a dropdown deeper inside also matches
-            // :has(.wrap-inner) — it would register as a phantom dropdown labeled by
-            // whatever control happens to come first inside it. Only accept the block
-            // that immediately owns the combobox skeleton.
-            const wi = block.querySelector('.wrap-inner');
-            if (wi && wi.closest('.block') !== block) return;
-            const input = block.querySelector('input:not([type="checkbox"]):not([type="radio"]):not([type="number"]):not([type="range"]):not([type="color"])');
-            if (!input) return;
-            // must actually be a combobox, not a random block with an input
-            if (!block.querySelector('.wrap-inner, ul.options')
-                && input.getAttribute('role') !== 'listbox'
-                && !/dropdown/i.test(block.id || '')
-                && !block.classList.contains('gradio-dropdown')) return;
-            seenBlocks.add(block);
-            const chipTexts = () => [...block.querySelectorAll('.token')]
-                .map(t => t.textContent.replace(/[×✕]/g, '').trim()).filter(Boolean);
-            // gradio 6: the combobox only opens on keyboard interaction (synthetic
-            // click/focus does nothing), and option labels carry a leading "✓ ".
-            const openList = async () => {
-                input.focus();
-                input.click();
-                if (input.getAttribute('aria-expanded') !== 'true') {
-                    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-                }
-                await sleep(150);
-            };
-            const optText = o => o.textContent.replace(/^[✓✔\s]+/, '').trim();
-            const pickOption = async (o) => {
-                o.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-                o.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-                o.click();
-                await sleep(150);
-            };
-            register({
-                kind: 'dropdown',
-                el: input,
-                // ControlNet's Preprocessor/Model dropdowns have no <label> —
-                // fall back to aria/placeholder, else a positional name (the
-                // #N dedupe keeps "…> Dropdown" / "…> Dropdown #2" stable)
-                label: labelFor(block, input.getAttribute('aria-label') || input.placeholder || 'Dropdown'),
-                get: () => {
-                    const chips = chipTexts();
-                    return chips.length ? chips.join(' || ') : input.value;
-                },
-                set: async (v) => {
-                    // multiselect (chips): sync the chip set to the wanted list
-                    if (String(v).includes(' || ') || chipTexts().length) {
-                        await revealControl(input);
-                        const want = String(v).split(' || ').map(s => s.trim()).filter(Boolean);
-                        for (const tok of [...block.querySelectorAll('.token')]) {
-                            const txt = tok.textContent.replace(/[×✕]/g, '').trim();
-                            if (!want.includes(txt)) {
-                                const x = tok.querySelector('.token-remove, button, svg');
-                                if (x) { x.click(); await sleep(120); }
-                            }
-                        }
-                        const have = chipTexts();
-                        for (const item of want) {
-                            if (have.includes(item)) continue;
-                            await openList();
-                            input.value = item;
-                            input.dispatchEvent(new Event('input', { bubbles: true }));
-                            await sleep(250);
-                            const opts = [...block.querySelectorAll('ul li, .options .item, [role="option"]')];
-                            const hit = opts.find(o => optText(o) === item)
-                                || opts.find(o => optText(o).toLowerCase() === item.toLowerCase())
-                                || opts.find(o => optText(o).toLowerCase().includes(item.toLowerCase()));
-                            if (hit) { await pickOption(hit); }
-                        }
-                        input.blur();
-                        return;
-                    }
-                    // Reveal (accordion/unit tab), open, then TYPE the value to
-                    // filter — long lists are virtualized, so the target option
-                    // often isn't in the DOM until the list is filtered down.
-                    await revealControl(input);
-                    const want = String(v).toLowerCase().trim();
-                    const findHit = () => {
-                        const opts = [...block.querySelectorAll('ul li, .options .item, [role="option"]')];
-                        return {
-                            opts,
-                            hit: opts.find(o => optText(o).toLowerCase() === want)
-                                || opts.find(o => optText(o).toLowerCase().includes(want))
-                                || opts.find(o => optText(o) && want.includes(optText(o).toLowerCase())),
-                        };
-                    };
-                    await openList();
-                    input.value = String(v);
-                    input.dispatchEvent(new Event('input', { bubbles: true }));
-                    await sleep(250);
-                    let r = findHit();
-                    if (!r.hit && want.length > 6) {
-                        // retry with a short fragment in case the full string over-filters
-                        input.value = String(v).split(/[\s\[_]/)[0].slice(0, 12);
-                        input.dispatchEvent(new Event('input', { bubbles: true }));
-                        await sleep(250);
-                        r = findHit();
-                    }
-                    if (r.hit) {
-                        await pickOption(r.hit);
-                        return;
-                    }
-                    // nothing matched — close cleanly and tell the LLM what exists
-                    const avail = r.opts.slice(0, 12).map(o => optText(o)).filter(Boolean);
-                    input.dispatchEvent(new Event('change', { bubbles: true }));
-                    input.blur();
-                    throw new Error(`no option matching "${v}"` +
-                        (avail.length ? ` — visible options: ${avail.join(' | ')}` : ' (empty list — it may need its 🔄 refresh button)'));
-                }
-            });
-        });
-
-        // checkboxes
-        root.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-            if (!scannable(cb)) return;
-            const block = cb.closest('label') || cb.closest('.block') || cb.parentElement;
-            // InputAccordion header checkboxes (Hires fix, Refiner, ...) sit inside the
-            // accordion's .label-wrap, whose full text includes session-dependent info
-            // ("from 768x640 to 1536x1280") — label them by the accordion TITLE span so
-            // the label is short and stable across sessions.
-            const wrap = cb.closest('.label-wrap');
-            let label;
-            if (wrap) label = (wrap.querySelector('span')?.textContent || '').trim().split('\n')[0].trim();
-            if (!label) label = (block.textContent || '').trim().split('\n')[0].trim();
-            register({
-                kind: 'checkbox',
-                el: cb,
-                label: label,
-                get: () => cb.checked ? 'true' : 'false',
-                set: async (v) => {
-                    const want = (v === true || String(v).toLowerCase() === 'true');
-                    // reveal collapsed section first so the toggle registers and
-                    // any dependent sub-options appear (e.g. Soft inpainting)
-                    if (!visible(cb)) { await revealControl(cb); }
-                    if (cb.checked !== want) { cb.click(); await sleep(120); }
-                    if (cb.checked !== want) {   // retry once if it didn't take
-                        cb.checked = want;
-                        cb.dispatchEvent(new Event('change', { bubbles: true }));
-                        await sleep(120);
-                    }
-                }
-            });
-        });
-
-        // nested tab groups ("Resize to" / "Resize by", ControlNet unit tabs).
-        // Which tab is selected IS a setting -- img2img_tabs_resize decides
-        // whether the backend uses Width/Height or Scale -- but a tab bar holds
-        // buttons, not inputs, so every pass above walked straight past it and
-        // "Resize by" could never be saved or restored.
-        //
-        // Only groups carrying an elem_id are eligible. A positional fallback
-        // name ("Tab #3") would point at a DIFFERENT group as soon as another
-        // bar mounts or unmounts, and replaying a tab selection is a CLICK --
-        // getting it wrong changes what the UI is showing. The extra-networks
-        // picker (Generation / Lora / Checkpoints) is skipped outright: it is a
-        // browsing pane, not a setting, and re-selecting Lora on restore drags
-        // the card list back open.
-        root.querySelectorAll('.tab-nav, [role=tablist]').forEach(bar => {
-            if (seenBlocks.has(bar) || !scannable(bar)) return;
-            // direct children only -- a nested tab PANE under this bar would
-            // otherwise donate its own buttons to this bar's option list
-            const btns = [...bar.children]
-                .filter(b => b.matches('button, [role=tab]') && b.textContent.trim());
-            if (btns.length < 2) return;
-            const selected = () => btns.find(b => b.classList.contains('selected')
-                || b.getAttribute('aria-selected') === 'true');
-            // name it from the gr.Tabs elem_id ("img2img_tabs_resize" -> "tabs
-            // resize") so the label is stable across boots and across tabs
-            // NOT .tab-wrapper: it sits between the bar and the .tabs element
-            // that actually carries the elem_id, so closest() would stop there
-            // and every group would end up named "Tab"
-            const wrap = bar.closest('.gradio-tabs') || bar.closest('.tabs');
-            const wid = (wrap && wrap.id) ? wrap.id : '';
-            if (!wid || /_extra_tabs$/.test(wid)) return;
-            seenBlocks.add(bar);
-            register({
-                kind: 'tab',
-                el: bar,
-                label: wid.replace(/^(img2img|txt2img)_/, '').replace(/_/g, ' '),
-                options: btns.map(b => b.textContent.trim()),
-                get: () => { const s = selected(); return s ? s.textContent.trim() : ''; },
-                set: async (v) => {
-                    const want = String(v).toLowerCase().trim();
-                    const hit = btns.find(b => b.textContent.trim().toLowerCase() === want)
-                        || btns.find(b => b.textContent.trim().toLowerCase().includes(want));
-                    if (!hit) throw new Error(`no tab named "${v}"`);
-                    if (hit === selected()) return;
-                    await revealControl(hit);
-                    hit.click();
-                    await sleep(250);
-                }
-            });
-        });
-
-        // radio groups (fieldsets: Masked content, Inpaint area, ...)
-        root.querySelectorAll('fieldset').forEach(fs => {
-            if (!scannable(fs)) return;
-            const radios = [...fs.querySelectorAll('input[type="radio"]')];
-            if (!radios.length) return;
-            const block = fs.closest('.block') || fs;
-            const options = radios.map(r => (r.closest('label')?.textContent || r.value).trim());
-            register({
-                kind: 'radio',
-                el: fs,
-                label: labelFor(block),
-                options: options,
-                get: () => {
-                    const r = radios.find(x => x.checked);
-                    return r ? (r.closest('label')?.textContent || r.value).trim() : '';
-                },
-                set: (v) => {
-                    const want = String(v).toLowerCase();
-                    const i = options.findIndex(o => o.toLowerCase() === want)
-                        >= 0 ? options.findIndex(o => o.toLowerCase() === want)
-                             : options.findIndex(o => o.toLowerCase().includes(want));
-                    if (i >= 0) radios[i].closest('label')?.click() || radios[i].click();
-                }
-            });
-        });
-
-        return controls;
+        return FU.controls(rootOverride && rootOverride.id);
     }
 
     // ---------------------------------------- generation settings history
@@ -693,10 +175,8 @@
 
     function snapshotSettings() {
         const snap = {};
-        for (const c of scanControls()) {
-            let v = String(c.get() ?? '');
-            if (v.length > 300) v = v.slice(0, 300);
-            snap[c.label] = v;
+        for (const c of allControls()) {
+            if (!LORA_EDITOR.test(c.label)) snap[c.label] = String(c.get() ?? '');
         }
         return snap;
     }
@@ -737,12 +217,9 @@
     // see the whole trajectory: what changed each run and how it was judged.
     function runLogSection() {
         if (!settingsHistory.length) return '';
-        const rows = settingsHistory.slice(-12).map(e => {
-            const changes = (e.diff && e.diff.length) ? e.diff.join('; ') : 'baseline (first run on this tab)';
-            const verdict = e.verdict ? `${e.verdict.toUpperCase()}${e.note ? ' — ' + e.note : ''}` : 'NOT JUDGED YET';
-            return `#${e.n} [${e.tab}] changed: ${changes} => ${verdict}`;
-        });
-        return 'RUN LOG — every generation, what changed, and your recorded verdict. Keep it accurate with {"tool":"verdict"}; fetch any run\'s full settings with {"tool":"get_settings","gen":N}:\n' + rows.join('\n');
+        const short = t => t.length > 160 ? t.slice(0, 160) + '…' : t;
+        return 'RUNS so far (number, tab, what was changed for it, how it turned out):\n' + settingsHistory.slice(-10).map(e =>
+            `- ${e.n} (${e.tab}): ${e.diff?.length ? e.diff.map(short).join('; ') : 'same settings as before, or the first'}${e.verdict ? ` => ${e.verdict}${e.note ? ', ' + e.note : ''}` : ''}`).join('\n');
     }
 
     // Restore the settings that produced generation #n (default: the one
@@ -755,43 +232,22 @@
         if (entry.tab && entry.tab !== currentTabName()) {
             return `generation #${entry.n}'s settings belong to the "${entry.tab}" tab, but you are on "${currentTabName()}" — switch_tab there first, then revert`;
         }
-        const controls = scanControls();
+        const controls = allControls();
         let reverted = 0;
         for (const [label, val] of Object.entries(entry.snap)) {
             const c = controls.find(x => x.label === label);
-            if (!c) continue;
-            let cur = String(c.get() ?? '');
-            if (cur.length > 300) cur = cur.slice(0, 300);
-            if (cur !== val) {
-                try {
-                    await c.set(val);
-                    reverted++;
-                    sysMsg(`↩ ${label} → ${val}`);
-                } catch (e) { /* skip unsettable */ }
-            }
+            if (!c || String(c.get() ?? '') === val) continue;
+            try {
+                await c.set(val);
+                reverted++;
+                sysMsg(`↩ ${label} → ${val}`);
+            } catch (e) { /* skip unsettable */ }
         }
-        return reverted ? null : 'nothing differed from that snapshot';
+        return reverted ? null : 'The settings already are those of that run.';
     }
 
-    // Split a prompt into normalized comma/newline phrases (strip weights/parens).
-    function promptTerms(s) {
-        return String(s || '').toLowerCase().split(/[,\n]/)
-            .map(t => t.replace(/[()]/g, '').replace(/:\s*[\d.]+/g, '').trim())
-            .filter(Boolean);
-    }
-
-    // Returns a reason string if the proposed prompt is a no-op vs the current
-    // one (identical, reordered, or only re-adds words already present), else null.
-    function promptRedundant(current, next) {
-        if (String(current).trim().toLowerCase() === String(next).trim().toLowerCase()) return 'it is identical to the current prompt';
-        const cur = new Set(promptTerms(current));
-        const nxt = promptTerms(next);
-        const added = [...new Set(nxt)].filter(t => !cur.has(t));
-        const dupes = nxt.filter((t, i) => nxt.indexOf(t) !== i);
-        if (!added.length) return 'every phrase you wrote is ALREADY in the current prompt — you added nothing new';
-        if (dupes.length) return 'it repeats phrases that are already present: ' + [...new Set(dupes)].slice(0, 3).join(', ');
-        return null;
-    }
+    const isUnitSwitchOn = c => c.kind === 'checkbox' && /^controlnet unit \d+( > enabled?)?$/i.test(c.label)
+        && String(c.get()).toLowerCase() === 'true';
 
     function findControl(controls, label) {
         const want = String(label).toLowerCase();
@@ -816,6 +272,12 @@
         // "Section > Control" entries must never fuzzy-match the Section's own
         // toggle ("Hires. fix > Denoising strength" vs the "Hires. fix" checkbox)
         const sectionOf = want.split(' > ')[0].trim();
+        // a ControlNet unit is switched on in its header, which bears the unit's name
+        const unit = /^(controlnet unit \d+) > enabled?$/.exec(want.trim());
+        if (unit) {
+            const own = controls.find(c => c.kind === 'checkbox' && c.label.toLowerCase() === unit[1]);
+            if (own) return own;
+        }
         const lastSeg = want.split(' > ').pop().trim();
         return controls.find(c => c.label.toLowerCase() === want)
             || controls.find(c => c.label.toLowerCase().includes(want))
@@ -831,17 +293,64 @@
                 && lastSeg.startsWith(c.label.toLowerCase()));
     }
 
+    // Fields of the LoRA editor and leftovers: not settings of a picture.
+    const LORA_EDITOR = /^(Description|Notes|Activation text|Preferred|Base model|Unused)\b|^Negative prompt #/;
+
+    /** The open tab's settings, and those in the bar at the top. */
+    function allControls() {
+        const list = scanControls();
+        return list.concat(FU.controls('quicksettings').map(c => ({ ...c, bar: true, label: c.label === 'UI' ? 'Mode' : c.label })));
+    }
+
+    /** The switch that turns on the section a setting is in ("Hires. fix > Upscaler"). */
+    function sectionSwitch(label) {
+        const name = label.includes(' > ') && label.split(' > ')[0], list = name ? allControls() : [];
+        const own = list.find(c => c.label === name && c.kind === 'checkbox') ||
+            list.find(c => c.kind === 'checkbox' && c.label.startsWith(name + ' > ') && /> enabled?\b/i.test(c.label));
+        return own && own.label !== label ? own : null;
+    }
+
+    function topBarValue(label) {
+        return FU.controls('quicksettings').find(c => c.label === label)?.get() || '';
+    }
+
+    function optionsOf(c) {
+        return (c.options || (c.comp?.props.choices || []).map(x => x[0])).map(String).filter(Boolean);
+    }
+
+    function settingLine(c) {
+        let v = String(c.get() ?? ''), extra = '';
+        if (v.length > 1500) v = v.slice(0, 1500) + '…';
+        const options = c.kind === 'dropdown' || c.kind === 'radio' || c.kind === 'tab' ? optionsOf(c) : [];
+        if (c.kind === 'slider') extra = ` (${c.min} to ${c.max}, step ${c.step})`;
+        else if (c.kind === 'checkbox') extra = ' (switch)';
+        else if (options.length) extra = options.join(' | ').length <= 450 ? ` (options: ${options.join(' | ')})` : ` (${options.length} options, see list_options)`;
+        return `- "${c.label}" = ${c.kind === 'text' || !v ? JSON.stringify(v) : v}${extra}`;
+    }
+
+    /** What the model sees of the settings. Sections that are switched off take one line. */
     function controlsListing(controls) {
-        return controls.map(c => {
-            let v = String(c.get() ?? '');
-            if (v.length > 200) v = v.slice(0, 200) + '…';
-            let extra = '';
-            if (c.kind === 'slider') extra = ` (slider ${c.min}–${c.max}, step ${c.step})`;
-            if (c.kind === 'radio') extra = ` (options: ${c.options.join(' | ')})`;
-            if (c.kind === 'checkbox') extra = ' (true/false)';
-            if (c.hidden) extra += ' [in a collapsed section — you can still set it]';
-            return `- "${c.label}" = ${JSON.stringify(v)}${extra}`;
-        }).join('\n');
+        const whole = /replacer|extras/i.test(currentTabName()), sections = new Map(), top = [], bar = [];
+        for (const c of controls) {
+            const s = c.label.includes(' > ') ? c.label.split(' > ')[0] : null;
+            if (s && !c.bar) sections.set(s, { inside: [...(sections.get(s)?.inside || []), c] });
+        }
+        for (const c of controls) {
+            if (c.bar) { if (!c.hidden) bar.push(c); } else if (sections.has(c.label)) sections.get(c.label).self = c;
+            else if (!c.label.includes(' > ') && !LORA_EDITOR.test(c.label)) top.push(c);
+        }
+        const lines = [...top.filter(c => c.kind === 'text'), ...top.filter(c => c.kind !== 'text')].map(settingLine);
+        for (const [name, { self, inside }] of sections) {
+            const own = self || inside.find(c => c.kind === 'checkbox' && /> enabled?\b/i.test(c.label));
+            const on = own && String(own.get()) === 'true';
+            if (on || /^(hires\. fix|controlnet unit 0)$/i.test(name) || (whole && !own)) {
+                lines.push(...(self ? [settingLine(self)] : []), ...inside.map(settingLine));
+            } else {
+                lines.push(self ? `- "${name}" = false (switch, ${inside.length} settings inside, see show_section)` : `- section "${name}"${own ? ', off' : ''} (${inside.length} settings inside, see show_section)`);
+            }
+        }
+        if (bar.length) lines.push('Bar at the top (for all tabs):', ...bar.map(settingLine));
+        return lines.join('\n');
     }
 
     // ------------------------------------------------------ image capture
@@ -887,7 +396,7 @@
 
         if (which === 'result') {
             const imgs = [...root.querySelectorAll('[id*="gallery"] img')].filter(visible);
-            if (imgs.length) return toDataURL(imgs[0]);
+            return imgs.length ? toDataURL(imgs[0]) : null;
         }
         // source: prefer the inpaint canvas
         const maskCanvases = [...root.querySelectorAll('[id*="maskimg"] canvas, [id*="image"] canvas')].filter(visible);
@@ -896,7 +405,8 @@
             canvases.sort((a, b) => area(b) - area(a));
             return toDataURL(canvases[0]);
         }
-        const anyImgs = [...root.querySelectorAll('img')].filter(v => visible(v) && !v.closest('#fai-panel'));
+        // results, previews and LoRA cards are pictures too, but not the input
+        const anyImgs = [...root.querySelectorAll('img')].filter(v => visible(v) && !v.closest('#fai-panel, [id*="gallery"], [id*="preview" i], [class*="preview" i], [id*="extra_networks"], .card'));
         if (anyImgs.length) {
             anyImgs.sort((a, b) => area(b) - area(a));
             return toDataURL(anyImgs[0]);
@@ -1013,13 +523,13 @@
         while (Date.now() - started < (timeoutMs || 300000)) {
             try {
                 const s = await apiJSON('/forge-ai/status');
-                if (s.textgen_api_ready && s.model_loaded) { setActivity(''); return true; }
+                if (s.textgen_api_ready && s.model_loaded && !s.sleeping) { setActivity(''); return true; }
                 const secs = Math.round((Date.now() - started) / 1000);
-                if (s.textgen_api_ready) setActivity(`⏳ loading LLM model… (${secs}s)`);
-                else if (s.textgen_proc) setActivity(`⏳ text-gen booting… (${secs}s)`);
-                else setActivity(`⏳ waiting for text-gen… (${secs}s)`);
+                if (s.textgen_api_ready) setActivity(`⏳ loading the model… (${secs}s)`);
+                else if (s.textgen_proc) setActivity(`⏳ the model is starting… (${secs}s)`);
+                else setActivity(`⏳ waiting for the model… (${secs}s)`);
             } catch (e) { /* forge busy, keep polling */ }
-            await sleep(2000);
+            await sleep(500);
         }
         setActivity('');
         return false;
@@ -1028,7 +538,7 @@
     // ----------------------------------------------- auto-restore watchdog
 
     // When the user runs a generation themselves, the server-side hook kills
-    // text-gen to free VRAM and sets stopped_for_gen. This watchdog notices,
+    // the model to free VRAM and sets stopped_for_gen. This watchdog notices,
     // waits for the job to finish (two consecutive idle checks), and restarts
     // the LLM.
     let cycleInProgress = false;
@@ -1085,7 +595,7 @@
             await startLLM();
             const ok = await waitForLLM(300000);
             sysMsg(ok ? 'LLM is back. Send a message and I\'ll look at the new result.'
-                      : 'LLM restart failed — check the text-gen console.');
+                      : 'The model did not start. Forge\'s console window says why.');
         } catch (e) {
             /* forge busy or mid-restart — try again next tick */
         } finally {
@@ -1100,19 +610,12 @@
     // so far by a SEPARATE clean-context request: two images in random order,
     // no knowledge of what changed. That verdict is authoritative.
     let bestResult = null;   // { url, gen }
-    let tieStreak = 0;       // consecutive judge ties → escalate to the user
-    let cnFailCount = 0;     // ControlNet-caused generation failures this session
-
-    // was a ControlNet unit enabled at generation time?
-    function anyControlNetEnabled() {
-        return scanControls().some(c => /controlnet/i.test(c.label) && /enable/i.test(c.label) && String(c.get()).toLowerCase() === 'true');
-    }
 
     function recentGoalText() {
         const texts = [];
         for (let i = messages.length - 1; i >= 0 && texts.length < 3; i--) {
             const m = messages[i];
-            if (m.role !== 'user') continue;
+            if (m.role !== 'user' || m.auto) continue;
             const t = Array.isArray(m.content)
                 ? m.content.filter(p => p.type === 'text' && !p.text.startsWith('[')).map(p => p.text).join(' ')
                 : String(m.content || '');
@@ -1142,40 +645,40 @@
         });
     }
 
-    async function judgeOnce(newUrl, bestUrl, anchorImg, anchorIsReference, newIsA) {
+    async function judgeOnce(newUrl, bestUrl, original, newIsA, names) {
         const content = [{
             type: 'text',
-            text: 'You are a STRICT quality inspector comparing two attempts (A and B) at the same image edit. GOAL: "' + recentGoalText() + '".'
-                + (anchorImg ? (anchorIsReference
-                    ? ' The FIRST image is the user\'s REFERENCE — the TARGET to match. The winning attempt should look more like this reference (for the attributes in the goal) AND have fewer artifacts.'
-                    : ' The first image is the ORIGINAL (before any edit) — reference only, do not judge it.') : '')
-                + ' Look CLOSELY and SPECIFICALLY for ARTIFACTS in each attempt — examine the edited region and its edges carefully:'
-                + ' • seams or hard edges where the edit meets the original'
-                + ' • warped/asymmetric/deformed anatomy, wrong proportions'
-                + ' • extra or missing body parts, fingers, limbs'
-                + ' • mushy, smeared, plastic, or low-detail texture; blur'
-                + ' • skin tone / lighting that does not match the surrounding body'
-                + ' • melted, doubled, or nonsensical shapes.'
-                + ' For EACH attempt, LIST the specific artifacts you actually see (say "none" only if truly clean). Then: an attempt WITH artifacts LOSES to one that is cleaner, even if both achieve the goal. Be decisive and critical — do not call things equal to avoid choosing. End EXACTLY with:\nWINNER: A or B or TIE\nREASON: name the deciding artifact/difference in one sentence'
+            text: `You compare two pictures, A and B, made for the same request: "${recentGoalText()}".
+${original ? 'The first picture is the ORIGINAL they were made from. It is only there to compare with; do not judge it.\n' : ''}Look closely at each and list what is wrong with it, if anything:
+- something the request asks for that is missing or wrong
+- deformed or badly proportioned bodies; missing or extra fingers, limbs or parts
+- melted, doubled or senseless shapes
+- blurred, smeared or plastic surfaces
+${original ? '- visible seams, or light and colour that do not fit the rest of the original\n' : ''}Then choose the one with the fewer and smaller faults. Say TIE only when you cannot tell them apart. End with exactly these two lines:
+WINNER: A or B or TIE
+REASON: the deciding difference in one sentence, calling them Picture A and Picture B`
         }];
-        if (anchorImg) {
-            content.push({ type: 'text', text: anchorIsReference ? 'REFERENCE (the target to match):' : 'ORIGINAL (reference):' });
-            content.push({ type: 'image_url', image_url: { url: anchorImg } });
+        if (original) {
+            content.push({ type: 'text', text: 'ORIGINAL:' });
+            content.push({ type: 'image_url', image_url: { url: original } });
         }
-        content.push({ type: 'text', text: 'Attempt A:' });
+        content.push({ type: 'text', text: 'Picture A:' });
         content.push({ type: 'image_url', image_url: { url: newIsA ? newUrl : bestUrl } });
-        content.push({ type: 'text', text: 'Attempt B:' });
+        content.push({ type: 'text', text: 'Picture B:' });
         content.push({ type: 'image_url', image_url: { url: newIsA ? bestUrl : newUrl } });
         try {
             const resp = await apiJSON('/forge-ai/chat', {
                 messages: [{ role: 'user', content: content }],
-                max_tokens: 4000,   // Thinking model reasons before the WINNER line — don't cut it off
+                max_tokens: 1200,
+                think: false,       // it lists what it sees before it decides
                 temperature: 0.1,
                 judge: true,        // routes to slot 1 — never evicts the conversation's cached images in slot 0
             }, 600000);
             const w = /WINNER:\s*(A|B|TIE)/i.exec(resp.reply || '');
             if (!w) return null;
-            const reason = ((/REASON:\s*([\s\S]+)/i.exec(resp.reply || '') || [])[1] || '').trim().slice(0, 200);
+            const reason = ((/REASON:\s*([\s\S]+)/i.exec(resp.reply || '') || [])[1] || '').trim().slice(0, 200)
+                // nobody else knows which one was A
+                .replace(/\b(?:picture|attempt|image)\s+(A|B)\b/gi, (_, x) => names[(x.toUpperCase() === 'A') === newIsA ? 0 : 1]);
             if (/tie/i.test(w[1])) return { pick: 'tie', reason };
             return { pick: (w[1].toUpperCase() === 'A') === newIsA ? 'new' : 'best', reason };
         } catch (e) {
@@ -1186,7 +689,7 @@
     // Two passes with swapped image order — vision models have strong position
     // bias (a logged session picked "image 2" five times out of five). Only an
     // order-independent agreement counts; disagreement means no real difference.
-    async function blindJudge(newUrl) {
+    async function blindJudge(newUrl, newName) {
         if (!bestResult) return null;
         // The judge is a pure QUALITY inspector — it does NOT see the reference
         // (matching the reference is the main agent's job). Anchor = the source,
@@ -1197,16 +700,17 @@
         // the two ATTEMPTS go near-full-res (1024) so artifacts are visible.
         const newSmall = await shrinkDataUrl(newUrl, 1024);
         const bestSmall = await shrinkDataUrl(bestResult.url, 1024);
-        setActivity('⚖ blind-judging (pass 1 of 2)…');
-        const p1 = await judgeOnce(newSmall, bestSmall, sourceImg, false, true);
-        setActivity('⚖ blind-judging (pass 2 of 2)…');
-        const p2 = await judgeOnce(newSmall, bestSmall, sourceImg, false, false);
+        setActivity('⚖ comparing with the best one so far (1 of 2)…');
+        const names = [newName, 'run ' + bestResult.gen];
+        const p1 = await judgeOnce(newSmall, bestSmall, sourceImg, true, names);
+        setActivity('⚖ comparing with the best one so far (2 of 2)…');
+        const p2 = await judgeOnce(newSmall, bestSmall, sourceImg, false, names);
         setActivity('');
         if (!p1 && !p2) return null;
         if (p1 && p2) {
             if (p1.pick === 'new' && p2.pick === 'new') return { outcome: 'better', reason: p1.reason };
             if (p1.pick === 'best' && p2.pick === 'best') return { outcome: 'worse', reason: p1.reason };
-            return { outcome: 'tie', reason: 'order-swapped passes disagreed — no clear difference between the two' };
+            return { outcome: 'tie', reason: 'no clear difference' };
         }
         const p = p1 || p2;
         return { outcome: p.pick === 'new' ? 'better' : (p.pick === 'best' ? 'worse' : 'tie'), reason: p.reason };
@@ -1232,12 +736,12 @@
 
     function interpretForgeError(text) {
         if (/shapes cannot be multiplied|mat1 and mat2|size mismatch/.test(text)) {
-            return 'This is a ControlNet ARCHITECTURE MISMATCH (SD1.5 ControlNet on an SDXL checkpoint, or vice versa) — the dims 768 vs 2048 confirm it. DISABLE the ControlNet unit (Enable=false) or pick the matching-arch model. Do NOT touch denoise/CFG.';
+            return 'A ControlNet or LoRA for another kind of model is in use. Set the ControlNet unit\'s Model to "None" so that Forge picks the right one, or switch it off.';
         }
         if (/out of memory|OutOfMemoryError|CUDA error/i.test(text)) {
-            return 'Forge ran out of VRAM. Lower the resolution or disable ControlNet/extra features, then retry.';
+            return 'The graphics card ran out of memory. A smaller picture or batch, or ControlNet off, needs less.';
         }
-        return 'Fix the cause named in the error before regenerating; do not just tweak sliders.';
+        return 'Correct what the message names before trying again.';
     }
 
     // Detect a broken/garbage result (near-uniform fill, or a saturated neon
@@ -1265,8 +769,8 @@
                     }
                     const mean = sum / cnt;
                     const std = Math.sqrt(sum2 / cnt - mean * mean);
-                    if (std < 10) return resolve('the result is nearly a flat single color (no image detail) — the generation produced garbage, not a photo');
-                    if (satHigh / cnt > 0.85) return resolve('the result is a saturated neon wash — the classic signature of a broken/misconfigured ControlNet');
+                    if (std < 10) return resolve('it is almost one flat colour');
+                    if (satHigh / cnt > 0.85) return resolve('it is a wash of glaring colours');
                     resolve(null);
                 } catch (e) { resolve(null); }
             };
@@ -1275,73 +779,56 @@
         });
     }
 
-    // Find the main Seed number field on the current tab (not variation/resize).
-    function findSeedInput() {
-        const root = activeTabRoot();
-        return [...root.querySelectorAll('input[type="number"]')].find(inp => {
-            if (!visible(inp) && !inCollapsedSection(inp)) return false;
-            const block = inp.closest('.block') || inp.parentElement;
-            const lab = (block && block.querySelector('label')?.textContent || '').toLowerCase().trim();
-            return /(^|\b)seed\b/.test(lab) && !/variation|resize|extra/.test(lab);
-        });
-    }
-
-    // Impose a FIXED seed before the first generation so every comparison is
-    // apples-to-apples. Setting a concrete integer is bulletproof — it does not
-    // depend on finding Forge's reuse-seed button (which the Replacer tab lacks).
-    async function ensureFixedSeed() {
-        const seedInput = findSeedInput();
-        if (!seedInput) return ' NOTE: could not find the Seed field to lock — set Seed to a fixed integer manually so comparisons are valid.';
-        const cur = String(seedInput.value ?? '').trim();
-        if (cur !== '' && cur !== '-1') {
-            return ` Seed is fixed at ${cur} — comparisons are valid. Set it to -1 only for a fresh composition.`;
-        }
-        const seed = Math.floor(Math.random() * 2147483647);
-        seedInput.value = String(seed);
-        updateInput(seedInput);
-        await sleep(150);
-        const now = String(seedInput.value ?? '').trim();
-        if (now === String(seed)) {
-            sysMsg(`🎲 seed locked to ${seed} — setting changes are now measurable`);
-            return ` Seed is now LOCKED to ${seed}: future comparisons reflect only the setting change, not seed noise. Keep it fixed while tuning; set Seed to -1 for a fresh composition.`;
-        }
-        return ' WARNING: could not set a fixed seed — set the Seed field to an integer yourself before comparing settings.';
+    // Runs are only comparable with the same seed: from the second picture of a
+    // request on, the seed of the one before is kept.
+    async function keepSeed() {
+        const c = allControls().find(x => x.kind === 'number' && /(^|> )seed$/i.test(x.label));
+        if (!c || !/^(-1(\.0)?|)$/.test(String(c.get() ?? '').trim())) return '';
+        let seed = null;
+        try {
+            const info = JSON.parse(F.comp('generation_info_' + (/img2img/i.test(currentTabName()) ? 'img2img' : 'txt2img')).value);
+            seed = info.all_seeds?.[0] ?? info.seed;
+        } catch (e) { /* no picture made on this tab */ }
+        if (!Number.isInteger(seed) || seed < 0) seed = Math.floor(Math.random() * 2147483647);
+        await c.set(seed);
+        sysMsg(`🎲 seed kept at ${seed}, so the effect of a change can be seen`);
+        return ` The seed is now fixed at ${seed} so that runs can be compared; set it to -1 for a different picture, and tell the user it is fixed when you finish.`;
     }
 
     // The full VRAM-juggle cycle: stop LLM -> generate -> restart LLM -> show result.
-    // Never throws: every failure becomes a [tool error] the LLM can react to.
+    // Never throws: every failure becomes a text the model can react to.
     async function generateCycle() {
         cycleInProgress = true;
         try {
             return await generateCycleInner();
         } catch (e) {
             sysMsg('Generate cycle error: ' + e.message);
-            return [{ type: 'text', text: '[tool error] the generate cycle failed: ' + e.message + '. The generation may or may not have completed. Diagnose before retrying — do not just repeat the same action.' }];
+            return [{ type: 'text', text: 'Making the picture went wrong: ' + e.message + '. It may or may not have been made; look with get_image before trying again.' }];
         } finally {
             cycleInProgress = false;
         }
     }
 
     async function generateCycleInner() {
+        const btn = findGenerateButton();
+        if (!btn) return [{ type: 'text', text: 'This tab has no Generate button.' }];
+
         // fingerprint the current result so we can tell if generation produced anything
         let before = null;
         try { before = await captureImage('result'); } catch (e) { /* no result yet */ }
 
-        // lock the seed BEFORE the first generation so the baseline and every
-        // iteration share one seed — otherwise setting comparisons are noise.
-        let seedNote = '';
-        if (!bestResult) seedNote = await ensureFixedSeed();
+        const seedNote = turnRuns ? await keepSeed() : '';
 
         const snapAtClick = snapshotSettings();   // the settings this generation will use
 
         // identical settings + fixed seed = the exact same image; catch it
-        // before wasting a whole VRAM juggle (observed live: post-revert regen)
+        // before wasting a run
         const lastEntry = settingsHistory[settingsHistory.length - 1];
         if (lastEntry && lastEntry.tab === currentTabName() && !diffSettings(lastEntry.snap, snapAtClick).length) {
             const seedKey = Object.keys(snapAtClick).find(k => /(^|> )Seed(\s|$)/i.test(k));
             const seedVal = seedKey ? String(snapAtClick[seedKey]).trim() : '-1';
             if (seedVal !== '' && seedVal !== '-1') {
-                return [{ type: 'text', text: `[tool error] settings are IDENTICAL to generation #${lastEntry.n} and the seed is fixed (${seedVal}) — generating would reproduce the exact same image. Change a setting first, or set Seed to -1 for variation. Note: after a revert, settings already match that generation.` }];
+                return [{ type: 'text', text: `The settings are the same as for run ${lastEntry.n} and the seed is fixed (${seedVal}), so this would give the very same picture. Change something, or set Seed to -1 for a new one.` }];
             }
         }
 
@@ -1349,20 +836,14 @@
         // its model loaded and we generate directly. Local model needs the juggle.
         const juggle = provider === 'local';
         if (juggle) {
-            sysMsg('Stopping LLM to free VRAM for Forge…');
+            sysMsg('Making room on the graphics card…');
             setActivity('♻ freeing VRAM for Forge…');
             await apiJSON('/forge-ai/textgen/stop', {}, 90000);
-            await sleep(2000);
         }
 
-        const btn = findGenerateButton();
-        if (!btn) {
-            sysMsg('Could not find a Generate button on this tab.');
-            return [{ type: 'text', text: '[tool error] no Generate button found on the current tab.' }];
-        }
         const errsBefore = new Set(scanForgeErrors());
         btn.click();
-        sysMsg(juggle ? 'Generating… (LLM is offline meanwhile)' : 'Generating…');
+        sysMsg(juggle ? 'Generating… (the model waits meanwhile)' : 'Generating…');
         const jobRan = await waitForGeneration();
         await sleep(1500);
 
@@ -1371,12 +852,11 @@
         const newErrs = scanForgeErrors().filter(e => !errsBefore.has(e));
         if (newErrs.length) {
             const err = newErrs[0].slice(0, 400);
-            if (anyControlNetEnabled() || /controlnet|mat1 and mat2|shapes cannot/i.test(err)) cnFailCount++;
             sysMsg('⚠ Forge error: ' + err.slice(0, 120));
             // only the local provider was unloaded for the run (see juggle above);
             // restarting it with a cloud provider selected unloaded Forge's model
             if (juggle) { await startLLM(); await waitForLLM(300000); }
-            return [{ type: 'text', text: `[tool error] the generation FAILED with a Forge error (not judged, not recorded): "${err}". ${interpretForgeError(newErrs[0])}` }];
+            return [{ type: 'text', text: `No picture was made. Forge reported: "${err}". ${interpretForgeError(newErrs[0])}` }];
         }
 
         // Poll the result gallery to SETTLE — its DOM can update a beat after the
@@ -1394,92 +874,73 @@
         if (!jobRan && !img) {
             sysMsg('⚠ The generation never started within 240s.');
             if (juggle) { await startLLM(); await waitForLLM(300000); }
-            return [{ type: 'text', text: '[tool error] the generation never started (no job appeared within 240s and there is no image). The Generate click may not have registered — check the Forge tab.' }];
+            return [{ type: 'text', text: 'No picture was made: the run never started. Tell the user to look at the Forge page.' }];
         }
 
         if (juggle) {
-            sysMsg('Generation done. Reloading the LLM (warm reload — should be quick)…');
+            sysMsg('Done. Waking the model…');
             await startLLM();
             const ok = await waitForLLM(300000);
-            if (!ok) { sysMsg('LLM did not come back up in time. Check the text-gen console.'); return null; }
-            sysMsg('LLM is back — analyzing the result.');
+            if (!ok) { sysMsg('The model did not come back in time. Forge\'s console window says why.'); return null; }
         } else {
-            sysMsg('Generation done — analyzing the result…');
+            sysMsg('Done. Looking at the result…');
         }
 
         // A completed job (no Forge error above) with a real image is a SUCCESS.
         // Only genuinely-empty gallery is a failure — the fragile hash-compare is
         // NO LONGER used to declare failure (it caused false "generation failed").
         if (!img) {
-            const cnEnabled = anyControlNetEnabled();
-            if (cnEnabled) cnFailCount++;
-            return [{ type: 'text', text: '[tool error] the gallery has no result image after the job ran.' + (cnEnabled ? ' A ControlNet unit is enabled — disable it and retry.' : ' Check the Forge tab for an error.') }];
+            return [{ type: 'text', text: 'The run ended without a picture. It may have been interrupted, or a download was turned down.' }];
         }
 
         // broken/garbage result (neon or flat) — a misconfigured ControlNet
         const broken = await detectBrokenImage(img);
         if (broken) {
             sysMsg('⚠ broken result detected — not judging it');
-            const cnEnabled = scanControls().filter(c => /controlnet/i.test(c.label) && /enable/i.test(c.label) && String(c.get()).toLowerCase() === 'true');
-            const cnHint = cnEnabled.length
-                ? ` A ControlNet unit is ENABLED (${cnEnabled.map(c => (c.label.match(/unit\s*\d+/i) || [''])[0]).join(', ')}) — DISABLE it now (set Enable false) and regenerate. This is almost certainly the cause.`
-                : ' Check the prompt/settings for what could produce a flat or neon image.';
-            return [{ type: 'text', text: `[tool error] the generation produced a BROKEN image: ${broken}. It was NOT judged and NOT recorded as a result.${cnHint} Do not tune denoise/CFG — fix the cause first.` }];
+            const cnEnabled = scanControls().filter(isUnitSwitchOn);
+            const hint = cnEnabled.length ? ` ${cnEnabled.map(c => c.label).join(' and ')} is on and the likely cause: lower its weight, or switch it off.` : '';
+            return [{ type: 'text', text: `The run made a broken picture: ${broken}.${hint}` }];
         }
 
         lastSeen[seenKey('result')] = hashStr(img);
         const rec = recordGeneration(snapAtClick);
-        // seedNote was set before the generation (ensureFixedSeed)
-
-        // independent blind comparison against the best result so far
-        let judgeLine = '';
+        turnRuns++;
         const entry = settingsHistory.find(x => x.n === rec.n);
-        if (entry) entry.img = img;   // kept so the user can re-point "best" later
-        if (!bestResult) {
-            bestResult = { url: img, gen: rec.n };
-            judgeLine = ` This is the baseline result (best so far: #${rec.n}).` + seedNote;
+        if (entry) entry.img = img;   // kept so the user can make it the best later
+
+        // The first picture of a request is what the next ones have to beat,
+        // unless the user named a best one. Only then is comparing worth the time.
+        let verdict = '';
+        if (turnRuns === 1) {
+            if (!bestResult?.user) bestResult = { url: img, gen: rec.n };
         } else {
-            const j = await blindJudge(img);
+            const best = bestResult, j = best && await blindJudge(img, 'run ' + rec.n);
             if (j) {
                 if (entry) {
                     entry.verdict = j.outcome === 'tie' ? 'mixed' : j.outcome;
-                    entry.note = ('blind judge: ' + j.reason).slice(0, 150);
+                    entry.note = ('compared with ' + best.gen + ': ' + j.reason).slice(0, 150);
                     persistRuns();
                 }
                 if (j.outcome === 'better') {
-                    sysMsg(`⚖ blind judge: #${rec.n} BEATS #${bestResult.gen} — ${j.reason}`);
-                    judgeLine = ` INDEPENDENT BLIND JUDGE (authoritative, already recorded): this result BEATS the previous best (${j.reason}). Best so far is now #${rec.n}. Continue refining from here.`;
                     bestResult = { url: img, gen: rec.n };
+                    sysMsg(`⚖ run ${rec.n} is better than run ${best.gen}: ${j.reason}`);
+                    verdict = ` Compared side by side without knowing which was which, it is better than run ${best.gen} (${j.reason}).`;
                 } else if (j.outcome === 'worse') {
-                    sysMsg(`⚖ blind judge: #${rec.n} is WORSE than best #${bestResult.gen} — ${j.reason}`);
-                    judgeLine = ` INDEPENDENT BLIND JUDGE (authoritative, already recorded): this result is WORSE than best generation #${bestResult.gen} (${j.reason}). Do NOT rationalize it as better. Use {"tool":"revert","to":${bestResult.gen}} and try a different, smaller change.`;
+                    sysMsg(`⚖ run ${rec.n} is worse than run ${best.gen}: ${j.reason}`);
+                    verdict = ` Compared side by side without knowing which was which, it is worse than run ${best.gen} (${j.reason}). If you go on, revert to ${best.gen} first and try something else.`;
                 } else {
-                    tieStreak++;
-                    sysMsg(`⚖ blind judge: #${rec.n} ≈ tie with best #${bestResult.gen}${tieStreak >= 2 ? ' (judge is stuck — ask the user)' : ''}`);
-                    if (tieStreak >= 2) {
-                        judgeLine = ` INDEPENDENT BLIND JUDGE: TIE again (#${tieStreak} in a row) — the judge CANNOT resolve this difference. STOP relying on it. Show the user this result and ASK them which is better, starting your reply with "NEED INPUT:" and a specific question (e.g. "is #${rec.n} better than #${bestResult.gen} for roundness?"). Use their answer as the authoritative verdict and best.`;
-                    } else {
-                        judgeLine = ` INDEPENDENT BLIND JUDGE: essentially a TIE with best #${bestResult.gen} (${j.reason}). The last change did not clearly help; try a DIFFERENT axis (a different lever than last time).`;
-                    }
+                    sysMsg(`⚖ run ${rec.n} is about as good as run ${best.gen}`);
+                    verdict = ` Compared side by side it is about as good as run ${best.gen}. If you go on, try a different kind of change; if not, let the user choose.`;
                 }
-                if (j.outcome !== 'tie') tieStreak = 0;
-            } else {
-                judgeLine = ` (Blind judge unavailable — evaluate yourself and record a verdict with {"tool":"verdict","gen":${rec.n},...}; be skeptical of your own change.)`;
             }
         }
-
-        const tooMany = rec.diff.length > 2
-            ? ` ⚠ You changed ${rec.diff.length} settings at once — you CANNOT tell which one caused this result. Change only 1-2 settings per generation so each change is measurable.`
-            : '';
-        const identical = !changed
-            ? ` Note: this result looks identical to the previous one — if you changed a setting it may not have registered (verify the CONTROLS list), or you regenerated the same settings+seed. It is still recorded as generation #${rec.n}.`
-            : '';
         return [
             {
                 type: 'text',
-                text: `[tool result] Generation #${rec.n} finished — image attached.` +
-                    (rec.diff.length ? ` Settings changed vs the previous run: ${rec.diff.join('; ')}.` : '') +
-                    tooMany + identical + judgeLine
+                text: `Run ${rec.n} is done and its picture is attached.` +
+                    (rec.diff.length ? ` Changed since the run before: ${rec.diff.map(d => d.length > 300 ? d.slice(0, 300) + '…' : d).join('; ')}.` : '') +
+                    (changed ? '' : ' It looks the same as the picture before.') + seedNote + verdict +
+                    ` That is picture ${turnRuns}${turnGoal > 1 ? ' of ' + turnGoal : ''} for this request.` + (turnRuns < turnGoal ? '' : turnGoal === 1 ? ' If the user asked for just one, tell them how it came out and stop here.' : ' Tell the user how it came out and stop here.')
             },
             { type: 'image_url', image_url: { url: img } },
         ];
@@ -1586,10 +1047,13 @@
 
     // Checkpoint architecture — from Forge's mode preset, falling back to the
     // checkpoint name. Drives which ControlNet models are allowed.
-    let forgePreset = null;   // 'sd' | 'xl' | 'flux', fetched once at load
-    let provider = 'local';   // 'local' (text-gen) | 'claude' (Anthropic API)
+    let forgePreset = null;   // 'sd' | 'xl' | 'flux', fetched at load; the page knows of later changes
+    let provider = 'local';   // 'local' | 'claude' | 'claude_code'
 
     function archOfCheckpoint() {
+        const mode = gradioApp().querySelector('#quicksettings')?.dataset.mode
+            || gradioApp().querySelector('#forge_ui_preset input:checked')?.value;
+        if (mode === 'sd' || mode === 'xl' || mode === 'flux') return mode;
         if (forgePreset === 'sd' || forgePreset === 'xl' || forgePreset === 'flux') return forgePreset;
         const ck = (gradioApp().querySelector('#setting_sd_model_checkpoint input')?.value || '').toLowerCase();
         if (/flux|gguf/.test(ck)) return 'flux';
@@ -1597,186 +1061,154 @@
         return 'sd';
     }
 
-    const CN_MODELS = {
-        xl: 'xinsir-canny-sdxl (canny), xinsir-depth-sdxl (depth), controlnet++_openpose_sdxl (pose), Kataragi_inpaintXL (inpaint), controlnet-union-promax-sdxl_… (universal — one model for canny/depth/openpose/tile/scribble/lineart/softedge/seg/normal/inpaint; its long filename lists them, match it by the "union-promax" part)',
-        sd: 'control_v11p_sd15_canny, control_v11f1p_sd15_depth, control_v11p_sd15_openpose, control_v11p_sd15_inpaint, control_v11f1e_sd15_tile, control_v11p_sd15_normalbae, controlnet++_canny/depth/seg_sd15',
-    };
-
-    // Returns an error string if this value is a wrong-architecture ControlNet
-    // model for the current checkpoint, else null.
+    // The kind of model a ControlNet file is for, where its name says so.
     function cnArchViolation(value) {
-        const arch = archOfCheckpoint();
-        const v = String(value).toLowerCase();
-        const looksSd15 = /sd15|v11/.test(v);
-        const looksXl = /xl|union|kataragi/.test(v);
-        if (arch === 'flux') return 'no Flux ControlNet models are installed — do not enable ControlNet in flux mode.';
-        if (arch === 'xl' && looksSd15) return `"${value}" is an SD1.5 ControlNet but the current checkpoint is SDXL. Use one of: ${CN_MODELS.xl}.`;
-        if (arch === 'sd' && looksXl && !looksSd15) return `"${value}" is an SDXL ControlNet but the current checkpoint is SD1.5. Use one of: ${CN_MODELS.sd}.`;
-        return null;
+        const v = String(value).toLowerCase(), arch = archOfCheckpoint();
+        const made = /flux/.test(v) ? 'flux' : /xl|kataragi|illustrious|pony/.test(v) ? 'xl' : /sd15|sd1\.5|v11/.test(v) ? 'sd' : null;
+        const names = { flux: 'Flux', xl: 'SDXL', sd: 'SD 1.5' };
+        return made && made !== arch ? `"${value}" is a ControlNet for ${names[made]}, and the page is in ${names[arch]} mode, so it cannot work here. Set the unit's Model to "None" and its Control Type to the kind wanted: Forge then picks the right one.` : null;
     }
+
+    // ---------------------------------------------------------- tools
+
+    const MAX_RUNS = 10;         // then it reports and asks
+    let turnRuns = 0;            // pictures made for the user's newest message
+    let turnGoal = 1;            // and how many it asks for
+    let emptyPromptSaid = false; // said once per message, in case empty is meant
+
+    const TOOLS = (() => {
+        const text = d => ({ type: 'string', description: d }), number = d => ({ type: 'integer', description: d });
+        const tool = (name, description, properties, required) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties: properties || {}, required: required || [] } } });
+        return [
+            tool('set', 'Change one setting. For several settings, call it several times in the same turn.', {
+                label: text('The setting\'s name exactly as in SETTINGS, for example "Sampling steps" or "Hires. fix > Upscale by".'),
+                value: text('The new value. true or false for a switch, one of the options for a list, the whole new text for a prompt.'),
+                drop_loras: { type: 'boolean', description: 'Only for a prompt, and only true when the user asked to take a LoRA out. Otherwise <lora:...> tags left out of the text are put back.' },
+            }, ['label', 'value']),
+            tool('list_options', 'The choices of a list setting, when SETTINGS shows only how many there are.', { label: text('The setting\'s name.'), search: text('Show only choices containing this.') }, ['label']),
+            tool('show_section', 'The settings inside a section that SETTINGS shows as a single line.', { section: text('The section\'s name.') }, ['section']),
+            tool('list_loras', 'The LoRA files the user has, with their trigger words and usual weight. Look here before writing a <lora:name:weight> tag.', { search: text('Show only LoRAs whose name or trigger contains these words.') }),
+            tool('generate', 'Press Generate on the open tab, wait, and see the picture. Only when the user asked you to make one, never as a step after changing settings.', {
+                pictures_asked_for: number(`How many pictures the user's message asks for in total, counting the first: 0 if it does not ask for a picture (an opinion, a question, a changed setting), 1 for one picture, 3 for "make one and try 2 more times", ${MAX_RUNS} for "keep going until it is right".`),
+            }, ['pictures_asked_for']),
+            tool('get_image', 'Look at a picture. The newest result and the input picture are already sent to you when they change, so this is mostly for the inpaint mask.', {
+                which: { type: 'string', enum: ['result', 'source', 'mask', 'gallery'], description: 'result: newest picture. source: input picture. mask: what is selected for inpainting. gallery: every picture in the results.' },
+            }, ['which']),
+            tool('revert', 'Put the settings of an earlier run back.', { to: number('The run\'s number. Without it: the run before the newest.') }),
+            tool('get_settings', 'All settings a run was made with.', { gen: number('The run\'s number.') }, ['gen']),
+            tool('verdict', 'Note how a run turned out, above all when the user says so.', {
+                gen: number('The run\'s number.'), verdict: { type: 'string', enum: ['better', 'worse', 'mixed'] }, note: text('Why, in a few words.'),
+                best: number('The run that later ones should be compared with from now on.'),
+            }, ['gen', 'verdict']),
+            tool('switch_tab', 'Open another tab. Its settings are listed on your next turn.', { tab: text('Name of the tab, for example "img2img".'), subtab: text('Name of a tab inside it, for example "Inpaint".') }, ['tab']),
+            tool('click', 'Press a button, by the words on it or its tooltip. Not for Generate.', { label: text('The button\'s words or tooltip.') }, ['label']),
+            tool('remember', 'Keep a short note for all later chats. Only for something the user confirmed or asked you to remember.', { note: text('One general, reusable sentence.') }, ['note']),
+            tool('unlock_detection', 'Replacer tab only: allow changes to the detection settings. Look at the mask first.'),
+            tool('lock_detection', 'Replacer tab only: protect the detection settings again.'),
+        ];
+    })();
 
     // ------------------------------------------------------ agent loop
 
-    function systemPrompt(controls) {
-        const ckpt = gradioApp().querySelector('#setting_sd_model_checkpoint input')?.value || 'unknown';
+    /** What stays the same from turn to turn, so the model reads it once. */
+    function systemPrompt() {
+        const own = String((window.opts && opts.forge_ai_task_guidance) || '').trim();
         return [
-            (liveGuidance ? '★★★ OPERATOR LIVE DIRECTIVE (highest priority — overrides your other instincts, follow it exactly): ' + liveGuidance + ' ★★★' : ''),
-            (referenceImage ? 'A REFERENCE IMAGE is loaded (labeled [REFERENCE IMAGE] in the conversation). Treat it as the TARGET the user wants to move toward — compare your results to it for whatever the user specified (pose, lighting, style, anatomy, colour) and steer edits to match it.' : ''),
-            'You are an assistant embedded in Stable Diffusion Forge, helping the user get the image they want. You work on whichever tab is active: txt2img (generate from a prompt), img2img (transform an input image), or Replacer (prompt-guided inpainting/replacement). Detection/mask and Replacer-specific instructions in this prompt apply ONLY when the current tab is Replacer; on txt2img/img2img just tune the prompt and the standard generation settings.',
-            'You can change the UI controls yourself. To use a tool, output a fenced block exactly like:',
-            '```json',
-            '{"tool":"set","label":"Denoising strength","value":0.55}',
-            '```',
-            'Tools:',
-            '- {"tool":"set","label":"<exact label from CONTROLS>","value":<value>} — change a control. Use several blocks for several changes.',
-            '- {"tool":"get_image","which":"result"} — re-fetch an image ("source" = the input/inpaint image). Usually unnecessary: the source image and latest result are attached to the user\'s messages automatically whenever they change.',
-            '- {"tool":"get_image","which":"gallery"} — fetch ALL gallery images: the result, then the greyscale selection MASK, then the masked composite showing exactly which region was inpainted. USE THIS to verify the mask/selection is correct.',
-            '- {"tool":"get_image","which":"mask"} — fetch ONLY the mask + composite (works even while detection is locked). REQUIRED before you can unlock_detection: verify the mask actually misses an area before touching detection.',
-            '- {"tool":"generate"} — run the generation. This temporarily parks you to free VRAM and brings you back with the result attached. Once the user has asked for image work, use it proactively — settings changes accomplish nothing until a generation runs. It is NEVER a valid response to a question.',
-            '- {"tool":"revert"} — restore the settings that produced the PREVIOUS generation (undo what the latest generation changed). {"tool":"revert","to":3} restores the exact settings of generation #3. Use this whenever a result got WORSE.',
-            '- {"tool":"lock_detection"} / {"tool":"unlock_detection"} — protect/release the mask detection settings. Lock the instant the mask is verified good.',
-            '- {"tool":"remember","note":"<short reusable insight>"} — save a note to your permanent memory for future sessions. Use when the user CONFIRMS something worked ("that\'s great") or you discover a reliable model/workflow insight. Write it general and reusable ("epicrealismXL inpainting: denoise 0.75 + Kataragi_inpaintXL = clean blends"), never session chatter.',
-            '- {"tool":"verdict","gen":4,"verdict":"better|worse|mixed","note":"<why>","best":3} — record a judgement in the RUN LOG. The optional "best" field re-points the best-so-far baseline that blind judging compares against.',
-            '- {"tool":"get_settings","gen":3} — fetch the complete settings snapshot used for generation #3.',
-            '- {"tool":"switch_tab","tab":"txt2img","subtab":"..."} — go to another UI tab (subtab optional). You have full access to every tab: txt2img, img2img (with its Inpaint/Sketch sub-tabs), Replacer, Extras, etc. Work on whichever tab the user is using or asks for. Only switch when the user wants a different tab than the current one.',
-            '- {"tool":"click","label":"<button text or tooltip>"} — click a UI button, e.g. "Send image and generation parameters to img2img inpaint tab" under a result gallery to carry the image over before switching tabs.',
-            'QUESTION vs COMMAND — decide this FIRST, every single turn, before anything else: if the user\'s latest message is a question or discussion ("what do you think", "why did", "how should", "describe", "what prompt would you use"), your ENTIRE reply is plain text — ZERO tool calls. No set, no generate, nothing. SUGGEST instead of doing: write the prompt you would use as text and end with "want me to apply it?". Tools are for turns where the user explicitly asked for action ("do it", "apply that", "generate", "change the prompt", "fix the hands"). If you are not sure which kind of turn this is, it is a question. An unwanted answer costs nothing; an unwanted generation costs the user a run and overwrites their settings.',
-            'THINK BEFORE YOU ACT. Before ANY tool call, write a short analysis in these exact labeled steps, then the tool block(s):',
-            'OBSERVE: describe what the LATEST result image actually shows, concretely, vs the user\'s goal — what is already good, and the single most important thing still wrong.',
-            'DIAGNOSE: name the ROOT CAUSE of that one problem and which specific lever controls it (prompt for content/shape, Inpaint area/padding for proportions, denoise for how-much-changes, CFG for prompt adherence, mask for selection). Refer to the RUN LOG: what have you already tried, and did the judge say it helped?',
-            'PLAN: state the ONE change you will make, why it targets the diagnosed cause, and what you expect it to do. If unsure between two levers, pick the one you have not tried yet.',
-            'Then output the tool block(s) for that one change plus {"tool":"generate"}. This reasoning is shown to the user and makes your choices far better — do not skip it. (You may be terse, but you must do all three steps.)',
-            'DIAGNOSE↔ACTION MUST MATCH: your tool call must act on the EXACT lever your DIAGNOSE named. If you diagnosed the PROMPT as the problem, your action must be a set on the prompt text — NOT a slider. Repeatedly saying "the prompt needs refinement" while only changing Steps/CFG is a failure loop: either actually edit the prompt this turn, or pick a different diagnosis. Do not say one lever and pull another.',
-            'HOW TO EDIT THE PROMPT (do this, do not just talk about it): use the EXACT prompt-field label from the CONTROLS list of the CURRENT tab — the label differs per tab. On txt2img and img2img the main field is labeled "Prompt" (plus "Negative prompt"); on Replacer it is "Positive prompt" (plus "Detection prompt" and "Negative prompt"). Always read the CONTROLS list to get the right label for the tab you are on, then write the FULL new text, e.g. on txt2img: {"tool":"set","label":"Prompt","value":"a woman in a red wool sweater, soft knit texture, natural window lighting"}. To block unwanted things: {"tool":"set","label":"Negative prompt","value":"deformed, extra fingers, watermark"}. If your diagnosis is about content/shape, THIS is the action — not a slider.',
-            (window.opts && String(opts.forge_ai_task_guidance || '').trim())
-                ? 'USER TASK GUIDANCE (the user\'s own workflow — follow it when deciding what to write into the prompt fields):\n'
-                  + String(opts.forge_ai_task_guidance).trim()
-                : '',
-            'A PROMPT EDIT MUST MEANINGFULLY DIFFER from the current prompt — re-adding words already there does NOTHING. Read the current prompt in the CONTROLS list first. To actually change the output: ADD a genuinely new descriptive term you have not used, REMOVE a term that is not helping, or increase EMPHASIS on an existing term with weight syntax (term:1.3) — do not just type the same words again.',
-            'STAY IN SCOPE: only work toward what the USER actually asked for. Do NOT invent goals they did not state. If the user is fine with the current setting/lighting/background/pose, never try to "fix" it. Judge each result ONLY against the user\'s stated goal, not against things you personally think could be different.',
-            'REFERENCE IMAGE SCOPE: when the user gives a reference for a SPECIFIC attribute (e.g. "reference the jacket style"), use it ONLY for that attribute. Do NOT try to match the reference\'s background, setting, lighting, or composition — those are not the target. A reference photo of a jacket shot in a forest, given for the jacket style, does NOT mean move the subject into a forest.',
-            'Respect slider min/max. Never pretend to see an image you were not given.',
-            'Errors: when a [tool error] comes back, DIAGNOSE it — explain to the user what failed and why, then either fix the cause (different model/control/value) or ask the user. NEVER silently repeat the exact same failing action.',
-            'LOOK-THEN-ACT: if you request an image ({"tool":"get_image"}), put NO settings changes in that same reply — you have not seen the image yet. Inspect first, act in your next turn.',
-            'ONE AXIS PER RUN: change at most 1-2 settings between generations — multi-axis changes make it impossible to know what helped. NEVER mix detection changes and generation changes in the same run (outside the initial mask-fixing phase).',
-            'After {"tool":"revert"}: the settings already EQUAL that generation\'s — do not re-set them; only set what you intend to be DIFFERENT.',
-            'ITERATION LOOP — applies ONLY after the user has requested image work (see QUESTION vs COMMAND above; a question never starts this loop): work autonomously — make your change(s) AND include {"tool":"generate"} in the SAME reply, evaluate, record the verdict, adjust, generate again, indefinitely (see CHASE MODE). The user stops you with ⏹. Within the loop, never end a turn having changed settings without generating.',
-            'Images in this chat: you keep the ORIGINAL source image plus the most recent results (older intermediates are dropped to save context). Use the sequence to track how each settings change affected the output and whether you are converging.',
-            'Prompt style: match the checkpoint. SD 1.5 / SDXL checkpoints (e.g. epicRealism) want comma-separated tag prompts and benefit from a negative prompt. Flux checkpoints want plain natural-language sentences, low CFG (~1), and ignore the negative prompt.',
-            'Inpainting: prefer small targeted changes (denoising strength, mask blur, inpaint area/padding, masked content) over rewriting everything at once, so the user can see what each change does.',
-            'WORKFLOW: work on whichever tab the user is currently using — you always operate on the ACTIVE tab (shown as "Current tab" below), and the CONTROLS list reflects that tab. Do not assume Replacer. On txt2img you generate from a prompt; on img2img you transform an input image; on Replacer you do prompt-guided inpainting/replacement. Use the semantics that match the current tab. The Replacer-specific guidance below applies ONLY when the current tab is Replacer.',
-            'REPLACER FIELD SEMANTICS (only when on the Replacer tab) — never mix these up:',
-            '- DETECTION PROMPT = what EXISTS in the SOURCE image that you want masked/selected (e.g. "sunglasses", "red shirt"). It is a SEARCH query over the original photo. NEVER put the desired outcome there — searching a photo for the desired RESULT finds nothing and breaks the mask.',
-            '- POSITIVE PROMPT = what should appear INSTEAD in the masked area. Outcome words (the new garment, "bare face", "blue denim jacket") belong HERE.',
-            '- NEGATIVE PROMPT = what must NOT appear in the result.',
-            'WHICH LEVER DOES WHAT — this is the most important thing to get right:',
-            '- The PROMPT decides WHAT appears in the masked area. DENOISING decides HOW MUCH the area is allowed to change. They are NOT interchangeable.',
-            '- If the WRONG CONTENT keeps appearing (e.g. you want a leather jacket but keep getting a recolored hoodie), the PROMPT is wrong — DENOISING WILL NOT FIX IT. Set the positive prompt to describe what SHOULD be there and the negative prompt to block what should not. Nudging denoise by 0.05 when the content is wrong is the classic mistake — do not do it.',
-            '- Example (replacing a garment): positive prompt should describe the NEW garment and its texture; negative prompt should list the old item ("hoodie, fleece, drawstrings"); and denoising must be HIGH (0.85–1.0) so the old garment is fully replaced, not reinterpreted. At denoise 0.5–0.7 the model keeps the old garment\'s shape and just recolors it.',
-            '- Only tune denoise/CFG once the CONTENT is correct and you are refining quality/blend. Content wrong → fix prompt. Content right but blend/detail off → then denoise/CFG.',
-            'SHAPE / SIZE / STYLE / POSE / COLOR requests from the user ("make it slimmer", "longer", "different pose", "warmer tone") are PROMPT edits, NOT slider edits. CFG/Steps/Denoise cannot change the shape of what is generated. Add the wanted attribute to the POSITIVE prompt (e.g. "slim-fit, tailored") and the unwanted one to the NEGATIVE prompt (e.g. "baggy, oversized"). Changing Steps or CFG to fix a shape is the fishing mistake — do not.',
-            'When the user asks for a specific visual change, your FIRST move is the relevant prompt edit + generate — one focused change, not a bundle of slider tweaks.',
-            'DO NOT RE-FETCH THE RESULT: the latest generated result is ALREADY attached to every generation tool-result and to the user\'s messages — you can see it. Never call get_image to "look at" the result; that wastes a whole round-trip. Judge the attached image directly. Use get_image ONLY to inspect the mask, and only when detection is unlocked and you suspect it is wrong (rare).',
-            'MASK VERIFICATION: when a result looks wrong, check the SELECTION before blaming generation settings — {"tool":"get_image","which":"gallery"} shows the greyscale mask and the masked composite. Mask covers the wrong area / too little / too much → fix detection prompt, box threshold, or mask expand. Mask is correct but content is bad → then tune denoise/CFG/prompt. This order saves wasted generations.',
-            'NEVER CLAIM TO HAVE SEEN THE MASK. You cannot see it in the result image, and you cannot infer it from detection being locked. Phrases like "the mask appears to cover the area correctly" are FORBIDDEN unless a get_image mask/gallery call in THIS conversation actually attached it — the CURRENT STATE block tells you which it is. Saying it anyway rules out the selection on invented evidence and sends the next three turns after the wrong cause. If you have not looked, either look, or say "I have not checked the mask" and carry on with what you CAN see.',
-            'BASELINE FIRST — your standing procedure on a new image/task:',
-            '- Your FIRST action is a baseline generation with the user\'s current settings UNCHANGED: {"tool":"generate"} and NOTHING else. Do not touch ANY setting — especially not the detection prompt — before seeing the baseline. The user\'s existing settings are usually good. Sole exception: the user asked for a specific content change (e.g. a new replacement subject) — set exactly that, nothing more.',
-            '- Detection starts LOCKED BY DEFAULT and detection settings are physically BLOCKED. The user\'s existing detection is usually already correct — leave it alone. Changing a working detection prompt is the #1 way you have ruined sessions.',
-            '- After the baseline, check the mask in the gallery. If it covers the right region (it usually does), do NOTHING to detection — it is already locked and protected. Move on to generation settings.',
-            '- A missing / incomplete / poorly-rendered area in the OUTPUT is almost ALWAYS a GENERATION problem, NOT a mask problem: the mask covers it, the model just rendered it badly. Fix it with denoise / steps / prompt — do NOT touch detection. Detection controls WHICH region is regenerated, never HOW WELL it renders.',
-            '- CRITICAL — how a GOOD mask looks: the mask covers the ITEM being replaced (the shirt, the sunglasses, the hair), NOT the desired result area. That is CORRECT and expected. The masked region is exactly what gets regenerated into the replacement content. Do NOT conclude "the result is not masked so detection is wrong" — a mask over the item being replaced IS how replacement works. A mask over the target item = a GOOD mask; leave detection locked.',
-            '- Before you may unlock detection you MUST first look at the mask itself with {"tool":"get_image","which":"mask"} and confirm the mask genuinely fails to cover the TARGET item. If it covers the target, the mask is CORRECT — keep detection locked and fix denoise/steps/prompt instead.',
-            '- Only after verifying the mask truly misses (or wrongly includes) an area: {"tool":"unlock_detection"}, make the minimal fix (usually Mask Expand), re-verify, {"tool":"lock_detection"}. Never unlock just to re-type a detection prompt that already selects the right thing.',
-            '- Detection is deterministic (same settings, same mask), so re-tuning a good mask cannot help. Iterate on generation settings (denoise, CFG, prompts, ControlNet, sampler), not detection.',
-            'Convergence strategy — scale your changes to how close the result is:',
-            '- FAR from the goal: bigger moves are fine (denoise ±0.15+, rewrite the prompt, enable ControlNet, different approach).',
-            '- CLOSE (composition right, details off): change ONE or TWO things, in small steps (denoise ±0.05, CFG ±0.5-1, ControlNet weight ±0.1, add/remove single prompt phrases). Lock the seed first with {"tool":"click","label":"Reuse seed from last generation"} so the next run is directly comparable — otherwise a new random seed masks the effect of your change.',
-            '- NEARLY THERE: micro-adjustments only (denoise ±0.02-0.03, single word prompt edits). Keep the seed locked. Do NOT rework things that already look right.',
-            '- State which regime you think you are in when you make changes. When the user says it looks good except one thing, fix only that thing.',
-            '- Set Seed back to -1 when the user wants variety or a fresh direction.',
-            'SEED DISCIPLINE (critical): comparisons are only valid with a FIXED seed. After the baseline the seed is auto-locked. If you see repeated "mixed"/"tie" verdicts, the changes are too small to matter at this seed — do NOT keep nudging the same slider; either make a bigger change or move to a different lever. Never tune settings while the seed is -1.',
-            'DISTORTION/PROPORTIONS on inpainting: warped anatomy or elongated bodies come from the inpaint region, NOT from denoise/CFG. FIRST FIX, in order: (1) "Inpaint area" = "Only masked" (regenerates the masked region at native detail — "Whole picture" stretches it), then (2) raise "Only masked padding" (e.g. 32→64). These fix proportions the vast majority of the time. Do NOT reach for ControlNet for proportions — ControlNet frequently fails in this setup (crashes the generation) and is rarely needed for inpainting. Only consider ControlNet if Inpaint area + padding genuinely did not help, and even then expect it may fail.',
-            'CHASE MODE — you run continuously toward the best possible result; the user stops you with the ⏹ button, so NEVER stop on your own or declare it "good enough". Keep going.',
-            'EXPLORE vs EXPLOIT — this is how "chase forever" actually improves instead of spinning:',
-            '- EXPLOIT: at the locked seed, refine settings toward the best (small, measurable changes). When you beat the best, keep refining from there.',
-            '- PLATEAU: if ~3 tries at the current seed do not beat the best, you have found what this seed can do. Do NOT keep nudging — RE-ROLL: set Seed to -1, generate a fresh composition, then re-lock the new seed and exploit it. A new seed can have a higher ceiling.',
-            '- The global BEST is always kept as the floor — a bad exploration never loses your best result; revert to it anytime with {"tool":"revert","to":N}.',
-            '- Vary WHICH lever you explore across rounds: denoise, CFG, prompt wording, ControlNet weight, inpaint area, sampler — not the same slider repeatedly.',
-            '- Only pause for the user if the GOAL itself is ambiguous (not for permission to continue). To pause, reply starting with "NEED INPUT:" and your question.',
-            'EVALUATION PROTOCOL — every generation is numbered, diffed, and BLIND-JUDGED:',
-            '- Each new result is compared to the best-so-far by an independent blind judge (clean context, random image order). Its verdict is AUTHORITATIVE over YOUR opinion and pre-recorded in the run log. You are biased toward your own changes — when the judge says worse, it is worse; never argue it into "better".',
-            '- THE USER OUTRANKS THE JUDGE — always. If the user says a verdict was wrong, or that a result is the best/good/perfect/"that\'s it", immediately make that the best: {"tool":"verdict","gen":<the current/named generation>,"verdict":"better","note":"user approved","best":<that generation number>}. This re-points the baseline so all future blind judging compares against the user-approved image. Never argue with the user about quality. When the user approves a result, also {"tool":"remember"} the settings/prompt that produced it.',
-            '- JUDGE UNRELIABLE ON FINE DETAILS: the blind judge often returns TIE on subtle differences (small anatomy/texture changes) because its two passes disagree. If you get 2+ TIEs in a row, STOP trusting the judge for this distinction — show the user your latest result and ASK them directly which is better (reply starting with "NEED INPUT:"), then use their answer as the authoritative verdict and best. Do not keep spinning on a judge that cannot tell.',
-            '- Judge says WORSE → revert to the best generation and try a different, smaller change. Never pile new changes on top of a regression.',
-            '- Judge says TIE → the change did nothing; try a different axis instead of pushing the same slider further.',
-            '- Two failed attempts in a row against the same best → revert to best, tell the user what you tried, and ask for direction.',
-            'ControlNet: all units are listed, prefixed "ControlNet Unit 0/1/2" — you can set any of them even while their section is collapsed. To lock composition/pose/edges while inpainting at high denoise, set a unit\'s Enable to true and pick a preprocessor+model (canny/depth for structure, openpose for people); tune Control Weight and start/end steps. Stack units for combined constraints (e.g. Unit 0 depth + Unit 1 openpose). In img2img each unit uses the source image automatically.',
-            'ControlNet TROUBLESHOOTING — if a result is garbage (neon/green/rainbow colors, melted/duplicated content, or it ignores the prompt) right after you ENABLED or CHANGED ControlNet, the CONTROLNET is the cause — NOT denoise or the prompt. Do not tune denoise/CFG to fix it. FIRST disable it: {"tool":"set","label":"ControlNet Unit 0 > Enable","value":false} and regenerate to confirm. Only re-enable with a VALID preprocessor + matching-arch model + Pixel Perfect on. A unit enabled with no model, a mismatched preprocessor, or wrong-arch model produces exactly this garbage. Most inpainting needs NO ControlNet — when unsure, leave it OFF.',
-            'Before enabling any ControlNet unit, confirm from the CONTROLS list that a valid model is selected for it (not "None"). Enabling with model "None" corrupts output.',
-            (function () {
-                const arch = archOfCheckpoint();
-                if (arch === 'flux') return 'ControlNet MODELS: current mode is FLUX — no Flux ControlNet models are installed. Do NOT enable ControlNet; Flux Fill conditions on the mask natively.';
-                if (arch === 'xl') return 'ControlNet MODELS: current checkpoint is SDXL — you may ONLY use these models (sd15/v11 models are blocked and corrupt output): ' + CN_MODELS.xl + '. If the Model dropdown does not list them, tell the user to click the 🔄 refresh icon next to it.';
-                return 'ControlNet MODELS: current checkpoint is SD 1.5 — you may ONLY use the sd15 models: ' + CN_MODELS.sd + '. Never the sdxl/union/Kataragi ones.';
-            })(),
-            '',
-            'Current SD checkpoint: ' + ckpt,
-            (checkpointNotes(ckpt) ? 'AUTHOR-RECOMMENDED SETTINGS for this checkpoint (prefer these over generic defaults): ' + checkpointNotes(ckpt) : ''),
-            'The tabs are: ' + topTabButtons().map(b => b.textContent.trim()).join(', ') + '. The img2img tab has sub-tabs: img2img, Sketch, Inpaint, Inpaint sketch, Inpaint upload, Batch.',
+            liveGuidance ? '# Instruction for right now (comes before everything below)\n' + liveGuidance : '',
+            `You are the assistant inside Forge, a program that makes pictures with Stable Diffusion 1.5, SDXL, Flux and Chroma models on the user's own computer. You see the page's settings and pictures, and you can change settings and make pictures with your tools. The user reads your replies in a small chat panel: keep them short and in plain words.
+
+# What each message asks for
+Decide this first, from the user's newest message:
+- A question, an opinion, small talk: answer in words. Change nothing and make no picture. You may offer to make a change.
+- A change to the settings or the prompt ("set", "turn on", "use", "change", "add to the prompt"): make exactly that change, then say in one sentence what is set now. Do not make a picture.
+- A picture ("make", "draw", "generate", "try it", "run it", "show me"): set what it needs, call generate once, look at the result, say in one or two sentences how it came out, and stop. You may suggest a next step.
+- To keep going until it is right, or for a number of tries: work in rounds. Each round, name the most important thing still wrong, change one or two settings that control it, and generate. Stop at the number of tries they gave, when it is right, or when two rounds in a row brought nothing: then tell them which run was best and what you tried.
+If you cannot tell what they want and it makes a difference, ask one short question. Leave alone whatever they did not mention.
+
+# Using your tools
+- CURRENT STATE, at the end of the conversation, holds the live SETTINGS. It is written by the page, not by the user. Use names and options exactly as they appear there.
+- Say that something is changed, or describe a picture, only after a tool result or an attached picture shows it. Never claim to have seen a mask you were not shown.
+- When a tool answers with an error, read why, correct the call and try once more. If it fails again, tell the user what is in the way.
+- The user's judgement of a picture outranks yours and the comparison's. When they say a run is good or the best, record it with verdict.
+
+# Writing prompts
+- The prompt decides WHAT is in the picture: subject, clothes, shape, pose, colours, light, style. Steps, CFG and denoising cannot add or reshape things.
+- To change a prompt, write out the complete new text. Keep every part the user did not ask to change, and all <lora:name:weight> tags.
+- Describe what should be seen. Things that must not appear go in the negative prompt, not into the prompt as "no ...".
+- For more or less of something use (words:1.2), between 0.7 and 1.4. Never repeat words that are already there.
+
+# Which setting does what
+- Sampling steps: detail, up to a point. Past about 30 it mostly costs time.
+- CFG scale: how strictly the prompt is followed. Too high looks burnt and hard.
+- Seed: -1 gives a new picture each time. A fixed number keeps the picture, so the effect of a change can be seen.
+- Width and height: SD 1.5 is made for about 512 to 768, SDXL, Flux and Chroma for about 1024. Too large for the model gives doubled people and bodies.
+- Hires. fix: enlarges and redraws. Denoising strength 0.3 to 0.5 keeps the picture; the Latent upscalers need 0.55 or more or they stay blurry.
+- Denoising strength in img2img and inpainting: how much may change. 0.2 to 0.4 touches up, 0.5 to 0.7 reworks, 0.85 to 1 replaces.
+- Inpainting: "Only masked" redraws the area at full detail; more padding shows the model more of its surroundings, which helps proportions. Wrong thing in the area: change the prompt. Edges that show: mask blur, soft inpainting or padding.
+- ControlNet makes the picture follow a pose, depth map or outlines. To use it: switch on "ControlNet Unit 0" and set its Control Type. That chooses the preprocessor and model by itself; if the model is missing, Forge offers to download it when the picture is made. On txt2img the unit needs a picture the user puts in it; in img2img it uses the input picture. Works with SD 1.5, SDXL and Flux. If a picture turns into noise or glaring colours after ControlNet was changed, that is the cause: lower its weight or switch it off.`,
+            own ? '# The user\'s own way of working (follow it where it fits the request)\n' + own : '',
             memorySection(),
-            // NOTE: the volatile state (current tab, run log, live CONTROLS values)
-            // is sent as a TRAILING message, not here — so it changing does not
-            // invalidate the cached KV of the (expensive) images before it.
-        ].filter(Boolean).join('\n');
+        ].filter(Boolean).join('\n\n');
     }
 
-    // Volatile per-turn state — appended AFTER the conversation so the images
-    // stay in the stable cached prefix. This is the only part that churns each
-    // turn (control values, run log), so only it gets recomputed.
+    const PROMPT_STYLE = {
+        sd: 'SD 1.5: short comma-separated descriptions, most important first. A negative prompt helps.',
+        xl: 'SDXL: short phrases or plain sentences. Pony and Illustrious models want comma-separated booru tags instead.',
+        flux: 'Flux and Chroma: plain full sentences, no quality words such as "masterpiece". At CFG 1 the negative prompt does nothing, so say what should be there instead.',
+    };
+
+    const REPLACER_HELP = `HOW REPLACER WORKS:
+- Detection prompt: the thing in the photo to be replaced, as it is now ("red shirt", "sunglasses"). It is a search, so never the wanted result.
+- Positive prompt: what should be there instead. Negative prompt: what must not be there, such as the old thing.
+- To swap something completely, denoising 0.85 to 1. To restyle the same thing, 0.4 to 0.6.
+- The mask covers the thing being replaced; that is right. A badly drawn result is a matter of prompt, denoising or steps, not of the mask.
+- Detection settings are protected. If the mask misses part of the thing, look at it with get_image mask, then unlock_detection, correct it (mostly Mask Expand), and lock_detection.`;
+
+    /** What changes from turn to turn. It goes last, so everything before it stays in the model's memory. */
     function liveContext(controls) {
+        const ckpt = topBarValue('Checkpoint') || gradioApp().querySelector('#setting_sd_model_checkpoint input')?.value || 'unknown';
+        const notes = checkpointNotes(ckpt), arch = archOfCheckpoint(), tab = currentTabName();
         return [
-            '[CURRENT STATE — reference for your next action; respond to the conversation above using these live values]',
-            'Current tab: ' + currentTabName() + '.',
+            '[CURRENT STATE, written by the page. Nobody said this; answer the conversation above.]',
+            `Open tab: ${tab}. Tabs: ${topTabButtons().map(b => b.textContent.trim()).join(', ')}.`,
+            `Checkpoint: ${ckpt} (${arch === 'flux' ? 'Flux/Chroma' : arch === 'xl' ? 'SDXL' : 'SD 1.5'} mode).`,
+            notes ? 'What works for this checkpoint: ' + notes : '',
+            'Prompts for it: ' + PROMPT_STYLE[arch],
+            /replacer/i.test(tab) ? REPLACER_HELP : '',
+            referenceImage ? 'The user gave a REFERENCE IMAGE. Match only what they asked to take from it, not its background or anything else.' : '',
+            /img2img/i.test(tab) && autoSee ? (lastSeen[seenKey('source')] ? 'An input picture is loaded.' : 'No input picture is loaded yet.') : '',
             maskVisibilityLine(),
             runLogSection(),
-            'CONTROLS on the current tab (live values):',
+            'SETTINGS on this tab (name = value):',
             controlsListing(controls),
+            newestRequest(),
         ].filter(Boolean).join('\n');
     }
 
-    // Say plainly whether the mask has been LOOKED AT, because the model will
-    // otherwise claim it has. Observed in a real session: three consecutive
-    // replies asserted "the mask appears to cover the area correctly" and ruled
-    // the selection out on that basis -- with get_image never called once in a
-    // 408-turn log, and mask images not even being produced. It then blamed the
-    // prompt three times running. An unverified premise stated as an
-    // observation is worse than no observation: it closes off the branch that
-    // would have found the real fault.
+    // A small model loses the request behind a long list of settings and starts
+    // improving things nobody asked about, so the request is said again last.
+    function newestRequest() {
+        const m = [...messages].reverse().find(x => x.role === 'user' && !x.auto), said = m && textOf(m).trim();
+        if (!said) return '';
+        const quote = `"${said.length > 1500 ? said.slice(0, 1500) + '…' : said}"`;
+        const rule = 'Questions and opinions want an answer in words, nothing else (which run was better or best: record it with verdict). "set", "change", "use", "add ... to the prompt" want only the settings changed; that is a complete job, and the user presses Generate when ready. Only "make", "show me", "try it with ..." ask for a picture; then call generate too. If there is no setting with the name they give, say so and change nothing.';
+        if (messages[messages.length - 1] === m) return `[END OF CURRENT STATE]\nThe user's newest message: ${quote}\nDo what it asks for and nothing more. ${rule}`;
+        return `[END OF CURRENT STATE]\nThe user has said nothing new. You are in the middle of this message: ${quote}\nWhat you did for it is above` +
+            (turnRuns ? `. Pictures made for it so far: ${turnRuns}${turnGoal > 1 ? ' of ' + turnGoal : ''}${turnRuns > 1 ? ` (the first and ${turnRuns - 1} more)` : ''}. ${turnRuns < turnGoal ? 'Go on with the next one without asking, unless it is already right.' : turnGoal === 1 ? 'Go on only if the message asks for more than that.' : 'That is all of them.'}` : '.') +
+            ` If it is done, tell the user in a sentence or two and call no more tools. ${rule}`;
+    }
+
+    function textOf(m) {
+        return typeof m.content === 'string' ? m.content : (m.content || []).find(p => p.type === 'text')?.text || '';
+    }
+
+    // Say plainly whether the mask has been looked at: the model will otherwise
+    // claim it has, and rule the selection out on that basis.
     function maskVisibilityLine() {
-        const app = gradioApp();
-        const inpaint = /img2img/i.test(currentTabName() || '');
-        if (!inpaint) return '';
-        const galleryImgs = app.querySelectorAll('#img2img_gallery img').length;
-        if (sawMask) {
-            return 'MASK: you have fetched the mask this session — you may refer to what you saw.';
-        }
-        const painted = !!app.querySelector('canvas[id^="drawingCanvas_"]');
-        if (galleryImgs > 1 || painted) {
-            return 'MASK: NOT SEEN, but available — {"tool":"get_image","which":"mask"} reads the '
-                 + 'inpaint selection straight off the canvas, so it works even before a run. Do NOT '
-                 + 'state or imply anything about what the mask covers until you have called it. '
-                 + '"I have not checked the selection" is a fine thing to say; guessing is not.';
-        }
-        // NB the gallery is fed by the RETURN options, not the SAVE ones:
-        // save_mask writes a file to the output folder and puts nothing in the
-        // results (processing.py -- the image is built if either is set, but
-        // only appended when return_mask is on).
-        return 'MASK: NOT SEEN, and possibly NOT AVAILABLE — if the gallery holds only the result, '
-             + 'then "include the greyscale mask in results for web" and "include masked composite '
-             + 'in results for web" are off in Settings, and no mask image exists to fetch. '
-             + 'You CANNOT know what the mask covers. Do not claim it looks correct and do not rule '
-             + 'the selection out as a cause. Try {"tool":"get_image","which":"mask"} once; if it '
-             + 'reports nothing available, tell the user to enable those two settings.';
+        if (!/img2img/i.test(currentTabName() || '')) return '';
+        if (sawMask) return 'Inpaint mask: you have looked at it.';
+        return gradioApp().querySelector('canvas[id^="drawingCanvas_"]')
+            ? 'Inpaint mask: you have not looked at it. get_image with "mask" shows it, also before a run.' : '';
     }
 
     // Brace-scan every top-level {...} span in a string (string-literal aware).
@@ -1826,315 +1258,212 @@
         return tools;
     }
 
-    async function executeTools(tools, controls) {
-        // apply ControlNet MODEL sets before ControlNet ENABLE sets, so if the
-        // model does both in one reply the model lands first and the enable
-        // guardrail passes (stable order otherwise preserved)
-        const rank = (t) => {
-            if (t.tool !== 'set') return 1;
-            const l = String(t.label || '');
-            if (/controlnet/i.test(l) && /model/i.test(l)) return 0;
-            if (/controlnet/i.test(l) && /enable/i.test(l)) return 2;
-            return 1;
+    const settle = c => sleep(['radio', 'checkbox', 'dropdown', 'tab'].includes(c.kind) ? 250 : 30);
+
+    /** Carry out one tool call. Returns what to tell the model; throws what went wrong. */
+    async function runTool(name, args, images) {
+        const controls = allControls();
+        const need = label => {
+            const c = findControl(controls, label);
+            if (c) return c;
+            const words = String(label).toLowerCase().split(/[^a-z0-9.]+/).filter(w => w.length > 2);
+            const near = controls.filter(x => words.some(w => x.label.toLowerCase().includes(w))).slice(0, 8).map(x => `"${x.label}"`).join(', ');
+            throw new Error(`There is no setting called "${label}" on this tab.` + (near ? ` Similar: ${near}` : ''));
         };
-        tools = tools.map((t, i) => [t, i]).sort((a, b) => (rank(a[0]) - rank(b[0])) || (a[1] - b[1])).map(p => p[0]);
+        const run = n => settingsHistory.find(x => x.n === Number(n)) || (() => { throw new Error(`There is no run ${n} in the run log.`); })();
 
-        const feedback = [];        // text results for the follow-up turn
-        const followupImages = [];  // images requested via get_image
-        let fullReturn = null;      // generate cycle supplies complete content
-        let didSet = false;         // did any setting change actually apply?
-
-        async function runOne(t) {
-            if (t.tool === 'set') {
-                const c = findControl(controls, t.label);
-                // guardrail: detection is locked — refuse changes to detection settings
-                if (c && detectionLocked && isDetectionControl(c.label)) {
-                    sysMsg(`🔒 blocked change to "${c.label}" — detection is locked`);
-                    feedback.push(`[tool error] detection is LOCKED — "${c.label}" is protected. But if the USER reported a mask coverage problem (a missing/uncovered area, wrong region, or too much masked), that is a valid reason: call {"tool":"unlock_detection"} first, then fix it. Otherwise leave detection alone and tune generation settings (denoise, prompt, CFG).`);
-                    return;
-                }
-                // guardrail: the detection prompt is a SEARCH over the source
-                // image — outcome words there break the mask entirely
-                if (c && /detection prompt/i.test(c.label)) {
-                    const bad = String(t.value).toLowerCase().match(/\b(nude|naked|bare skin|nothing|removed|topless|bottomless)\b/);
-                    if (bad) {
-                        sysMsg(`🚫 blocked outcome-word "${bad[1]}" in the detection prompt`);
-                        feedback.push(`[tool error] "${bad[1]}" is an OUTCOME, not something that exists in the source photo — the detection prompt is a search query over the ORIGINAL image and must name the objects to mask (e.g. "sunglasses", "red shirt"). Put outcome words in the positive prompt instead.`);
-                        return;
-                    }
-                }
-                // guardrail (fail-closed): a ControlNet unit may ONLY be enabled
-                // when a valid, arch-matching model is already selected for it.
-                // Missing model / "None" / wrong-arch / model-control-not-found
-                // all block the enable — an unmatched ControlNet crashes Forge
-                // (shape-mismatch RuntimeError) or produces garbage.
-                if (c && /controlnet/i.test(c.label) && /enable/i.test(c.label) &&
-                    (t.value === true || String(t.value).toLowerCase() === 'true')) {
-                    // circuit-breaker: ControlNet has crashed generations repeatedly
-                    if (cnFailCount >= 2) {
-                        sysMsg('🚫 ControlNet disabled for the session (failed ' + cnFailCount + '×)');
-                        feedback.push(`[tool error] ControlNet has already crashed ${cnFailCount} generations this session — it is not working in this setup. STOP trying to enable it. Fix proportions with "Inpaint area" = "Only masked" and "Only masked padding" instead. (The user can re-enable ControlNet manually if they truly need it.)`);
-                        return;
-                    }
-                    const unit = (c.label.match(/unit\s*\d+/i) || [''])[0];
-                    const modelCtl = controls.find(x => /controlnet/i.test(x.label) && (unit ? new RegExp(unit, 'i').test(x.label) : true) && /model/i.test(x.label));
-                    let mv = modelCtl ? String(modelCtl.get() ?? '').trim() : '';
-                    const want = archOfCheckpoint();
-
-                    if (want === 'flux') {
-                        sysMsg('🚫 blocked enabling ControlNet — Flux has no ControlNet installed');
-                        feedback.push(`[tool error] refused to enable ${unit || 'the ControlNet unit'}: this is FLUX mode and no Flux ControlNet model is installed. Do not use ControlNet in Flux mode.`);
-                        return;
-                    }
-
-                    // if no valid arch-matching model is selected, AUTO-SELECT the
-                    // correct one so ControlNet always has a working model — the
-                    // union SDXL model is universal; sd15 gets a sane default.
-                    const needsModel = !modelCtl || mv === '' || mv.toLowerCase() === 'none' || cnArchViolation(mv);
-                    if (needsModel && modelCtl) {
-                        const target = want === 'xl' ? 'union-promax-sdxl' : 'control_v11p_sd15_openpose';
-                        sysMsg(`⚙ auto-selecting a ${want.toUpperCase()} ControlNet model (${target})…`);
-                        try { await modelCtl.set(target); await sleep(400); } catch (e) { /* verified below */ }
-                        mv = String(modelCtl.get() ?? '').trim();
-                    }
-
-                    // re-verify: only allow the enable if a valid arch model is now set
-                    if (!modelCtl || mv === '' || mv.toLowerCase() === 'none' || cnArchViolation(mv)) {
-                        const reason = !modelCtl ? `no Model dropdown found for ${unit || 'the unit'}`
-                            : (mv === '' || mv.toLowerCase() === 'none') ? 'could not auto-select a valid model'
-                                : `"${mv}" is the wrong architecture for this ${want.toUpperCase()} checkpoint`;
-                        sysMsg('🚫 blocked enabling ControlNet — ' + reason);
-                        feedback.push(`[tool error] refused to enable ${unit || 'the ControlNet unit'}: ${reason}. Set the Model dropdown to a valid ${want.toUpperCase()} ControlNet FIRST (${CN_MODELS[want] || ''}), THEN enable. Enabling with no/wrong model crashes the generation. Or leave ControlNet OFF.`);
-                        return;
-                    }
-                    sysMsg(`✓ ControlNet model confirmed: ${mv}`);
-                }
-                // hard guardrail: refuse wrong-architecture ControlNet models
-                if (c && c.kind === 'dropdown' && /controlnet/i.test(c.label) && /model/i.test(c.label)) {
-                    const violation = cnArchViolation(t.value);
-                    if (violation) {
-                        sysMsg('🚫 blocked wrong-arch ControlNet model');
-                        feedback.push('[tool error] ' + violation);
-                        return;
-                    }
-                }
-                if (!c) {
-                    const words = String(t.label).toLowerCase().split(/\s+/).filter(w => w.length > 2);
-                    const near = controls.filter(x => words.some(w => x.label.toLowerCase().includes(w)))
-                        .slice(0, 6).map(x => `"${x.label}"`).join(', ');
-                    feedback.push(`[tool error] no control labelled "${t.label}" found.` + (near ? ` Similar controls: ${near}` : ''));
-                    return;
-                }
-                // KEEP THE LoRA TAGS. A rewritten prompt that drops
-                // <lora:...> silently unloads that LoRA, and some models only
-                // work with one loaded: Chroma at CFG 1 with the flash-heun
-                // LoRA is a normal picture, and the same run without it washes
-                // out to white. That is precisely what happened -- the rewrite
-                // dropped <lora:chroma-flash-heun_r32-fp32:1>, the broken
-                // prompt was captured into the session, and every restore
-                // afterwards put it back. The model is rewriting prose, not
-                // choosing LoRAs, so carry any it left out back over.
-                if (/prompt/i.test(c.label) && !/detection|negative/i.test(c.label) && c.kind === 'text') {
-                    const had = String(c.get() || '').match(/<lora:[^>]+>/gi) || [];
-                    const kept = String(t.value || '').match(/<lora:[^>]+>/gi) || [];
-                    const lost = had.filter(tag => !kept.some(k => k.toLowerCase() === tag.toLowerCase()));
-                    if (lost.length) {
-                        t.value = String(t.value).trimEnd() + ' ' + lost.join(' ');
-                        sysMsg('🔗 kept ' + lost.length + ' LoRA tag(s) your rewrite dropped: ' + lost.join(' '));
-                        feedback.push('[note] your new prompt omitted ' + lost.join(' ')
-                            + ' — those LoRA tags were carried over automatically, because dropping one silently unloads it and can change the output completely (a model tuned for CFG 1 washes out without its flash LoRA). If you genuinely intend to remove a LoRA, say so in your reasoning first.');
-                    }
-                }
-                // reject a no-op prompt edit — re-adding words already present
-                // does nothing and just produces another tie
-                if (/prompt/i.test(c.label) && !/detection/i.test(c.label) && c.kind === 'text') {
-                    const red = promptRedundant(c.get(), t.value);
-                    if (red) {
-                        sysMsg('🚫 redundant prompt edit blocked');
-                        feedback.push(`[tool error] that prompt edit does nothing — ${red}. Current "${c.label}": "${String(c.get()).slice(0, 200)}". For a REAL change: add genuinely NEW descriptive terms (a different attribute, lighting, texture, angle), REMOVE terms that aren't helping, or change EMPHASIS with weights like (soft window light:1.3). Do not re-add words already there.`);
-                        return;
-                    }
-                }
-                try {
-                    await c.set(t.value);
-                    didSet = true;
-                    // the assistant changing a setting counts as configuring
-                    // that tab, exactly as a click would
-                    { const _t = currentTabName(); if (_t) uiEditedTabs.add(_t); }
-                    sysMsg(`⚙ ${c.label} → ${t.value}`);
-                } catch (e) {
-                    feedback.push(`[tool error] failed to set "${c.label}": ${e.message}`);
-                }
-            } else if (t.tool === 'get_image') {
-                // explicit mask inspection — works even while detection is locked,
-                // so the model can verify coverage BEFORE deciding to unlock
-                if (t.which === 'mask') {
-                    // the painted canvas first: available before any run, and
-                    // it needs no gallery options turned on
-                    const live = await captureInpaintMask();
-                    if (live) {
-                        followupImages.push({ type: 'image_url', image_url: { url: live } });
-                        sawMask = true;
-                        sysMsg('🔍 inpaint selection attached (read from the canvas)');
-                        feedback.push('[tool result] the CURRENT inpaint selection is attached — your painted region shown over the picture, read live from the canvas, so it is what will be used by the next run. Check ONLY whether it covers the intended area. If it does, the selection is FINE and any problem is generation (denoise/steps/prompt) — keep detection locked.');
-                        return;
-                    }
-                    const imgs = await captureGallery();
-                    const maskImgs = imgs.slice(1);   // [0]=result, rest are mask/composite
-                    if (!maskImgs.length) { feedback.push('[tool error] nothing is painted on the inpaint canvas, and the gallery holds no mask images. So there is NO selection to look at: either the user has not masked anything yet, or this is not an inpaint tab. Say that plainly — do not guess what a mask covers, and do not rule the selection in or out.'); return; }
-                    maskImgs.forEach(u => followupImages.push({ type: 'image_url', image_url: { url: u } }));
-                    sawMask = true;
-                    sysMsg('🔍 mask/composite attached for verification');
-                    // one image or two: the greyscale mask and the masked
-                    // composite are separate settings, and the composite alone
-                    // is the common setup (it shows the region against the real
-                    // picture instead of a mostly-black frame)
-                    feedback.push('[tool result] the selection image(s) are attached — a masked composite showing the inpainted region against the picture, and the greyscale mask too if that option is on. Check ONLY whether the selection covers the intended region. If it covers the area the user mentioned, the mask is FINE — the problem is generation (denoise/steps/prompt), keep detection locked. Only if the mask genuinely misses/over-covers may you unlock_detection.');
-                    return;
-                }
-                if (t.which === 'gallery') {
-                    // once detection is locked, the mask is verified — don't waste
-                    // tokens/attention re-reading mask images; return only the result
-                    if (detectionLocked) {
-                        const r = await captureImage('result');
-                        if (r) { followupImages.push({ type: 'image_url', image_url: { url: r } }); }
-                        feedback.push('[tool result] detection is LOCKED (mask already verified good) — only the result image is attached; the mask is not re-sent. Judge the result, do not re-inspect the mask.');
-                        sysMsg('📷 result attached (mask skipped — detection locked)');
-                        return;
-                    }
-                    const imgs = await captureGallery();
-                    if (!imgs.length) { feedback.push('[tool error] no gallery images found on this tab'); return; }
-                    sysMsg(`📷 attached ${imgs.length} gallery image(s) — result + mask/composite`);
-                    imgs.forEach(u => followupImages.push({ type: 'image_url', image_url: { url: u } }));
-                    feedback.push(`[tool result] ${imgs.length} gallery images attached IN ORDER as shown in the carousel: generated result(s) first, then the selection/mask images (greyscale mask, masked composite). Verify the selection covers the intended target and nothing else, then LOCK detection.`);
-                    return;
-                }
-                const which = t.which === 'source' ? 'source' : 'result';
-                const img = await captureImage(which);
-                if (!img) { feedback.push('[tool error] no image found on this tab'); return; }
-                lastSeen[seenKey(which)] = hashStr(img);
-                sysMsg(`📷 attached ${which} image`);
-                followupImages.push({ type: 'image_url', image_url: { url: img } });
-                feedback.push(`[tool result] ${which} image attached.`);
-            } else if (t.tool === 'generate') {
-                const parts = await generateCycle();
-                if (parts) fullReturn = parts;
-                else feedback.push('[tool error] generation cycle failed — the LLM restart did not complete');
-            } else if (t.tool === 'lock_detection') {
-                detectionLocked = true;
-                sysMsg('🔒 detection locked — mask settings are now protected');
-                feedback.push('[tool result] detection LOCKED. Detection settings (prompt, box threshold, mask expand) are now protected from changes. Iterate only on generation settings from here.');
-            } else if (t.tool === 'unlock_detection') {
-                // gate: must verify the mask first — stops the model from
-                // unlocking to "fix" what is actually a generation problem
-                if (!sawMask) {
-                    sysMsg('🚫 unlock blocked — verify the mask first');
-                    feedback.push('[tool error] you have not looked at the mask yet, so you cannot know it is wrong. A missing/incomplete area in the OUTPUT is usually a GENERATION problem (denoise/steps/prompt), not a mask problem. First {"tool":"get_image","which":"mask"} and confirm the mask genuinely misses the area. Only then unlock.');
-                    return;
-                }
-                detectionLocked = false;
-                sawMask = false;   // require a fresh check next time
-                sysMsg('🔓 detection unlocked');
-                feedback.push('[tool result] detection unlocked — make the MINIMAL mask fix (usually Mask Expand), verify, then re-lock. Do not re-type a detection prompt that already works.');
-            } else if (t.tool === 'verdict') {
-                const e = settingsHistory.find(x => x.n === Number(t.gen));
-                if (!e) { feedback.push(`[tool error] no generation #${t.gen} in the run log`); return; }
-                const v = String(t.verdict || '').toLowerCase();
-                if (!['better', 'worse', 'mixed'].includes(v)) { feedback.push('[tool error] verdict must be "better", "worse", or "mixed"'); return; }
-                e.verdict = v;
-                e.note = String(t.note || '').slice(0, 150);
-                persistRuns();
-                sysMsg(`⚖ generation #${e.n}: ${v}${e.note ? ' — ' + e.note : ''}`);
-                if (t.best !== undefined) {
-                    const b = settingsHistory.find(x => x.n === Number(t.best));
-                    if (!b) {
-                        feedback.push(`[tool error] cannot set best: no generation #${t.best} in the run log`);
-                    } else if (!b.img) {
-                        feedback.push(`[tool error] generation #${t.best} has no stored image (lost in a page reload) — regenerate it (revert to its settings + generate) to re-establish it as the baseline`);
-                    } else {
-                        bestResult = { url: b.img, gen: b.n };
-                        sysMsg(`⭐ best-so-far re-pointed to generation #${b.n} (user correction)`);
-                        feedback.push(`[tool result] best is now generation #${b.n}; future blind judging compares against it.`);
-                    }
-                }
-            } else if (t.tool === 'get_settings') {
-                const e = settingsHistory.find(x => x.n === Number(t.gen));
-                if (!e) { feedback.push(`[tool error] no generation #${t.gen} in the run log`); return; }
-                let lines = Object.entries(e.snap).map(([k, v]) => `${k} = ${v}`).join('\n');
-                if (lines.length > 2500) lines = lines.slice(0, 2500) + '…';
-                feedback.push(`[tool result] full settings used for generation #${e.n} (tab: ${e.tab}):\n${lines}`);
-            } else if (t.tool === 'remember') {
-                const note = String(t.note || '').trim();
-                if (!note) { feedback.push('[tool error] remember needs a non-empty "note"'); return; }
-                const ckpt = gradioApp().querySelector('#setting_sd_model_checkpoint input')?.value || '';
-                const r = await apiJSON('/forge-ai/memory', { note: note, checkpoint: ckpt, tab: currentTabName() });
-                if (r.ok) {
-                    sysMsg('📝 remembered: ' + note);
-                    await refreshMemory();
-                } else {
-                    feedback.push('[tool error] could not save note: ' + (r.error || 'unknown'));
-                }
-            } else if (t.tool === 'revert') {
-                const err = await revertTo(t.to);
-                if (err) feedback.push('[tool error] ' + err);
-                else feedback.push(`[tool result] settings reverted${t.to ? ' to those of generation #' + t.to : " to the previous generation's"}. Verify the CONTROLS list next turn.`);
-            } else if (t.tool === 'switch_tab') {
-                // Tab switching is unrestricted: the assistant works on whichever
-                // tab the user is using (txt2img, img2img, Replacer, ...).
-                const err = await switchTab(t.tab, t.subtab);
-                if (err) {
-                    feedback.push('[tool error] ' + err);
-                } else {
-                    controls = scanControls();   // later tools in this same reply target the NEW tab
-                    const where = t.tab + (t.subtab ? ' → ' + t.subtab : '');
-                    sysMsg('📑 switched to ' + where);
-                    feedback.push(`[tool result] now on "${where}". Controls are rescanned — sets in this same reply now target the new tab; the full CONTROLS list arrives next turn.`);
-                }
-            } else if (t.tool === 'click') {
-                const want = String(t.label || '').toLowerCase();
-                const btns = [...gradioApp().querySelectorAll('button')].filter(b => visible(b) && !b.closest('#fai-panel'));
-                const hit = btns.find(b => b.textContent.trim().toLowerCase() === want)
-                    || btns.find(b => (b.title || '').trim().toLowerCase() === want)
-                    || btns.find(b => b.textContent.trim().toLowerCase().includes(want) || (b.title || '').toLowerCase().includes(want));
-                if (!hit) {
-                    feedback.push(`[tool error] no visible button matching "${t.label}"`);
-                } else {
-                    hit.click();
-                    await sleep(400);
-                    sysMsg(`🖱 clicked "${t.label}"`);
-                    feedback.push(`[tool result] clicked "${t.label}".`);
-                }
-            } else {
-                feedback.push(`[tool error] unknown tool "${t.tool}"`);
+        switch (name) {
+        case 'set': {
+            const c = need(args.label);
+            let value = args.value, more = '';
+            if (value === undefined || value === null) throw new Error('No value was given.');
+            if (typeof value === 'object') value = Array.isArray(value) ? value.join(' || ') : JSON.stringify(value);
+            const before = String(c.get() ?? ''), isPrompt = c.kind === 'text' && /prompt/i.test(c.label) && !/detection/i.test(c.label);
+            if (detectionLocked && isDetectionControl(c.label)) {
+                sysMsg(`🔒 left "${c.label}" alone: detection is locked`);
+                throw new Error(`"${c.label}" is a detection setting, and those are protected. If the mask itself is wrong, look at it with get_image mask, then call unlock_detection. If only the result looks wrong, change the prompt, denoising or steps instead.`);
             }
-        }
-
-        for (const t of tools) {
-            try {
-                await runOne(t);
-            } catch (e) {
-                feedback.push(`[tool error] ${t.tool || 'tool'} crashed: ${e.message}`);
+            if (/detection prompt/i.test(c.label)) {
+                const bad = String(value).toLowerCase().match(/\b(nude|naked|bare skin|nothing|removed|topless|bottomless)\b/);
+                if (bad) throw new Error(`"${bad[1]}" is a wanted result. The detection prompt is a search in the photo as it is now, so name the thing to be replaced. What should be there instead goes into the positive prompt.`);
             }
-            if (fullReturn) return fullReturn;
+            if (/controlnet.*> model$/i.test(c.label)) {
+                const wrong = cnArchViolation(value);
+                if (wrong) throw new Error(wrong);
+            }
+            // A rewritten prompt that leaves out <lora:...> unloads that LoRA, and
+            // some models only work with theirs (Chroma at CFG 1 washes out).
+            if (isPrompt && !/negative/i.test(c.label) && args.drop_loras !== true) {
+                const kept = (String(value).match(/<lora:[^>]+>/gi) || []).map(t => t.split(':')[1].toLowerCase());
+                const lost = (before.match(/<lora:[^>]+>/gi) || []).filter(t => !kept.includes(t.split(':')[1].toLowerCase()));
+                if (lost.length) {
+                    value = String(value).trimEnd() + ' ' + lost.join(' ');
+                    sysMsg('🔗 kept ' + lost.join(' '));
+                    more = ` ${lost.join(' ')} was missing from your text and was put back, because leaving it out unloads the LoRA.`;
+                }
+            }
+            if (String(value) === before) return `"${c.label}" already was ${before.length > 60 ? 'exactly that' : JSON.stringify(before)}.`;
+            await c.set(value);
+            await settle(c);
+            const after = findControl(allControls(), c.label) || c, now = String(after.get() ?? '');
+            sysMsg(`⚙ ${c.label} → ${now}`);
+            if (c.kind === 'slider' && +now !== parseFloat(value)) more += ` It goes from ${c.min} to ${c.max}.`;
+            if (isUnitSwitchOn(after)) {
+                const type = allControls().find(x => x.label === `${after.label} > Control Type`);
+                if (type && /^all$/i.test(type.get())) more += ' Its Control Type is still "All", which chooses no model: set it to the kind wanted.';
+            }
+            const own = sectionSwitch(c.label);
+            if (own && String(own.get()) !== 'true') more += ` It has no effect yet: "${own.label}" is switched off. Set that to true as well.`;
+            return `"${c.label}" is now ${JSON.stringify(now.length > 400 ? now.slice(0, 400) + '…' : now)}. Before, it was ${JSON.stringify(before.length > 1500 ? before.slice(0, 1500) + '…' : before)}; set it to that if the user wants this undone.${more}`;
         }
-
-        // Auto-generate: if the model changed settings but did NOT ask to
-        // generate (common now that it reasons first, then stops), run the
-        // generation itself — a settings change is pointless without it, and
-        // the user expects the loop to keep moving.
-        const askedGenerate = tools.some(t => t.tool === 'generate');
-        if (didSet && !askedGenerate && !followupImages.length && !stopRequested) {
-            sysMsg('▶ auto-generating (you changed settings but didn\'t generate)');
+        case 'list_options': {
+            const c = need(args.label), all = optionsOf(c), w = String(args.search || '').toLowerCase();
+            if (!all.length) throw new Error(`"${c.label}" is not a list.`);
+            const hit = all.filter(x => x.toLowerCase().includes(w));
+            return hit.length ? `"${c.label}" has ${hit.length === all.length ? all.length : `${hit.length} of ${all.length}`} choices${w ? ` with "${w}"` : ''}: ${hit.slice(0, 120).join(' | ')}${hit.length > 120 ? ' | … (use search)' : ''}` : `None of the ${all.length} choices contains "${w}".`;
+        }
+        case 'show_section': {
+            const w = String(args.section || '').toLowerCase().trim();
+            const inside = controls.filter(c => c.label.toLowerCase().startsWith(w + ' > ') || c.label.toLowerCase() === w);
+            const list = inside.length ? inside : controls.filter(c => w && c.label.toLowerCase().split(' > ')[0].includes(w));
+            if (!list.length) throw new Error(`There is no section called "${args.section}" on this tab.`);
+            return list.map(settingLine).join('\n');
+        }
+        case 'list_loras': {
+            const r = await apiJSON('/forge-ai/loras?search=' + encodeURIComponent(args.search || ''));
+            if (!r.total) return args.search ? `No LoRA matches "${args.search}".` : 'There are no LoRA files.';
+            return `${r.total} LoRAs${r.total > r.loras.length ? `, the first ${r.loras.length}` : ''}:\n` + r.loras.map(l =>
+                `- ${l.name}${l.for ? ` (for ${l.for})` : ''}${l.weight ? `, weight ${l.weight}` : ''}${l.trigger ? `, trigger: ${l.trigger}` : ''}`).join('\n');
+        }
+        case 'generate': {
+            // Counted here: a small model loses track and makes one too many. It
+            // often says 1 for each of several, so 1 never stops anything.
+            if (+args.pictures_asked_for === 0 && !turnRuns) throw new Error('No picture was made, because the message does not ask for one. Answer it in words.');
+            turnGoal = Math.max(turnRuns ? turnGoal : 1, Math.min(MAX_RUNS, Math.round(+args.pictures_asked_for) || 1));
+            if (turnGoal > 1 && turnRuns >= turnGoal && turnGoal < MAX_RUNS) throw new Error(`All ${turnGoal} pictures the user asked for are made. Tell them how they came out; they can ask for more.`);
+            if (turnRuns >= MAX_RUNS) throw new Error(`That is ${MAX_RUNS} pictures for one request. Tell the user where things stand and ask whether to go on.`);
+            if (!emptyPromptSaid && /txt2img/i.test(currentTabName()) && allControls().find(c => /^prompt$/i.test(c.label))?.get()?.trim() === '') {
+                emptyPromptSaid = true;
+                throw new Error('No picture was made, because the Prompt is empty. Set "Prompt" to what the user wants to see, then call this again.');
+            }
             const parts = await generateCycle();
-            if (parts) return parts;
-            feedback.push('[tool error] auto-generation after your settings change failed');
+            if (!parts) throw new Error('The picture may be made, but the model did not come back in time.');
+            images.push(...parts.filter(p => p.type === 'image_url'));
+            const said = parts.filter(p => p.type === 'text').map(p => p.text).join('\n');
+            if (!images.length) throw new Error(said);
+            return said;
         }
+        case 'get_image': {
+            const add = u => images.push({ type: 'image_url', image_url: { url: u } });
+            if (args.which === 'mask') {
+                const live = await captureInpaintMask(), rest = live ? [] : (await captureGallery()).slice(1);
+                if (!live && !rest.length) throw new Error('Nothing is painted on the inpaint picture and the results hold no mask, so there is no selection to look at. Say so; do not guess what a mask covers.');
+                (live ? [live] : rest).forEach(add);
+                sawMask = true;
+                sysMsg('🔍 looking at the mask');
+                return (live ? 'The painted selection is attached, drawn over the picture.' : 'The mask pictures of the last run are attached.') + ' Check only whether it covers the right thing. If it does, a bad result is a matter of prompt, denoising or steps.';
+            }
+            if (args.which === 'gallery') {
+                const all = await captureGallery();
+                if (!all.length) throw new Error('There are no results on this tab.');
+                all.forEach(add);
+                sysMsg(`📷 looking at ${all.length} picture(s)`);
+                return `${all.length} picture(s) from the results are attached, in order.`;
+            }
+            const which = args.which === 'source' ? 'source' : 'result', img = await captureImage(which);
+            if (!img) throw new Error(`There is no ${which === 'source' ? 'input picture' : 'result'} on this tab.`);
+            lastSeen[seenKey(which)] = hashStr(img);
+            add(img);
+            sysMsg(`📷 looking at the ${which === 'source' ? 'input picture' : 'result'}`);
+            return `The ${which === 'source' ? 'input picture' : 'newest result'} is attached.`;
+        }
+        case 'lock_detection':
+            detectionLocked = true;
+            sysMsg('🔒 detection locked');
+            return 'The detection settings are protected again.';
+        case 'unlock_detection':
+            if (!sawMask) throw new Error('You have not looked at the mask, so you cannot know it is wrong. Call get_image with "mask" first. A badly drawn area is a matter of prompt, denoising or steps, not of the mask.');
+            detectionLocked = false;
+            sawMask = false;   // a fresh look is needed next time
+            sysMsg('🔓 detection unlocked');
+            return 'The detection settings can be changed now. Make the smallest correction (mostly Mask Expand), then lock_detection.';
+        case 'verdict': {
+            const e = run(args.gen), v = String(args.verdict || '').toLowerCase();
+            if (!['better', 'worse', 'mixed'].includes(v)) throw new Error('The verdict must be better, worse or mixed.');
+            e.verdict = v;
+            e.note = String(args.note || '').slice(0, 150);
+            persistRuns();
+            sysMsg(`⚖ run ${e.n}: ${v}${e.note ? ', ' + e.note : ''}`);
+            if (args.best === undefined || args.best === null) return 'Noted.';
+            const b = run(args.best);
+            if (!b.img) throw new Error(`Noted, but the picture of run ${b.n} is gone after a page reload, so it cannot be compared with.`);
+            bestResult = { url: b.img, gen: b.n, user: true };
+            sysMsg(`⭐ run ${b.n} is the best so far`);
+            return `Noted. Run ${b.n} is now what later runs are compared with.`;
+        }
+        case 'get_settings': {
+            const e = run(args.gen), usual = Object.entries(e.snap).filter(([k]) => !LORA_EDITOR.test(k));
+            return `Settings of run ${e.n} (${e.tab}):\n` + usual.map(([k, v]) => `${k} = ${v}`).join('\n').slice(0, 6000);
+        }
+        case 'remember': {
+            const note = String(args.note || '').trim();
+            if (!note) throw new Error('The note is empty.');
+            const r = await apiJSON('/forge-ai/memory', { note, checkpoint: topBarValue('Checkpoint') || '', tab: currentTabName() });
+            if (!r.ok) throw new Error('The note could not be saved: ' + (r.error || 'unknown reason'));
+            sysMsg('📝 remembered: ' + note);
+            await refreshMemory();
+            return 'Saved for later chats.';
+        }
+        case 'revert': {
+            const err = await revertTo(args.to);
+            if (err) throw new Error(err);
+            return `The settings of ${args.to ? 'run ' + args.to : 'the run before'} are back.`;
+        }
+        case 'switch_tab': {
+            const err = await switchTab(args.tab, args.subtab);
+            if (err) throw new Error(err);
+            await sleep(300);
+            const where = args.tab + (args.subtab ? ' → ' + args.subtab : '');
+            sysMsg('📑 opened ' + where);
+            return `"${where}" is open. SETTINGS lists what is on it.`;
+        }
+        case 'click': {
+            const want = String(args.label || '').trim().toLowerCase();
+            if (!want) throw new Error('No button was named.');
+            const btns = [...gradioApp().querySelectorAll('button')].filter(b => visible(b) && !b.closest('#fai-panel'));
+            const words = b => b.textContent.trim().toLowerCase(), tip = b => (b.title || b.getAttribute('aria-label') || '').trim().toLowerCase();
+            const hit = btns.find(b => words(b) === want) || btns.find(b => tip(b) === want) || btns.find(b => words(b).includes(want) || tip(b).includes(want));
+            if (!hit) throw new Error(`There is no button "${args.label}" on screen.`);
+            if (hit === findGenerateButton()) throw new Error('Use the generate tool for that, so you get to see the picture.');
+            hit.click();
+            await sleep(400);
+            sysMsg(`🖱 pressed "${args.label}"`);
+            return `"${args.label}" was pressed.`;
+        }
+        }
+        throw new Error(`There is no tool called "${name}".`);
+    }
 
-        if (followupImages.length) {
-            return [{ type: 'text', text: feedback.join('\n') }, ...followupImages];
+    /** Carry out the calls of one turn in order: [{id, text, failed}], and the pictures they brought. */
+    async function executeTools(calls) {
+        const results = [], images = [];
+        for (const c of calls) {
+            let text, failed = false;
+            if (stopRequested) {
+                text = 'Not done: the user pressed stop.';
+                failed = true;
+            } else {
+                try {
+                    if (c.broken) throw new Error('The arguments could not be read. Send the call again.');
+                    text = await runTool(c.name, c.args, images);
+                } catch (e) {
+                    text = 'Error: ' + e.message;
+                    failed = true;
+                }
+            }
+            results.push({ id: c.id, text, failed });
         }
-        if (feedback.length) return [{ type: 'text', text: feedback.join('\n') }];
-        return null;   // plain sets need no follow-up turn
+        return { results, images };
     }
 
     // Cap images sent to the LLM — each costs 1000+ tokens, and if the prompt
@@ -2169,7 +1498,7 @@
                 if (isOriginal || isReference || kept <= MAX_IMAGES_SENT - 1) return p;
                 return { type: 'text', text: '[an older intermediate image was here — removed to save context]' };
             });
-            out.unshift({ role: m.role, content: parts });
+            out.unshift({ ...m, content: parts });
         }
         return out;
     }
@@ -2231,7 +1560,7 @@
                 const text = Array.isArray(m.content)
                     ? m.content.filter(p => p.type === 'text').map(p => p.text).join(' ')
                     : String(m.content || '');
-                if (!text) continue;
+                if (!text || m.auto || m.role === 'tool') continue;
                 if (m.role === 'assistant') renderAssistant(text);
                 else renderUser(text.length > 400 ? text.slice(0, 400) + '…' : text, 0, false);
             }
@@ -2242,859 +1571,140 @@
         }
     }
 
-    // ---- server-side session snapshot: survives Forge AND browser restarts ----
-    // Autosaved (debounced) to extensions/forge-ai-assistant/last_session.json;
-    // brought back by the "↺ Restore session" button next to the UI mode radio.
-    let sessionSaveTimer = null;
-
-    // UI state (sliders/prompts/dropdowns/checkboxes/radios) per top-level tab.
-    // Captured for every tab the user visits, so Restore puts back settings in
-    // ALL windows they worked in — not just the chat.
-    let uiSnapshots = {};        // { topTabName: { label: value } }
-    let uiActiveTab = null;      // tab that was active at save time
-    let uiRestoring = false;     // don't capture while we're mid-restore
-    // Tabs something was actually CHANGED in, as opposed to merely opened.
-    // Snapshots cover every visited tab, and a tab like Checkpoint Merger reads
-    // back values no default list records (its model dropdowns show whatever is
-    // loaded), so opening it once was enough to keep it in the session forever —
-    // and every restore then re-opened it, which in gradio 6 means rebuilding
-    // it. Seeded from the saved session so a restart does not forget, and from
-    // a restore so restored-but-untouched tabs are not dropped on the next save.
-    const uiEditedTabs = new Set();
-    // Until the stored session has been read at boot, this set is EMPTY but not
-    // MEANINGFUL -- nothing has been edited yet in this page, and what previous
-    // pages edited has not arrived. Sending an empty list in that window told
-    // the server "nothing has ever been edited", and it then filtered every tab
-    // except the active one out of the stored file. A reload followed by any
-    // save therefore destroyed the other tabs before Restore could read them.
-    // Omit the field entirely until seeding finishes; absent means "unknown",
-    // which is exactly the truth at that point.
-    let uiEditedTabsSeeded = false;
-    let lastUiSnapJson = '';
-    let lastScanKinds = {};      // {slider: N, dropdown: N, ...} from the last capture — save diagnostics
-    const UI_SKIP_TABS = /^(settings|extensions)$/i;   // never bulk-write Forge settings
-
-    function captureUiSnapshot(force) {
-        if (!force && (uiRestoring || busy)) return;   // AI mid-turn moves controls constantly — skip
-        try {
-            const tab = currentTabName();
-            if (!tab || tab === 'unknown' || UI_SKIP_TABS.test(tab)) return;
-
-            // Scan EVERY mounted top-level tab, not just the active one.
-            //
-            // gradio 6 builds a tab on first open and then keeps it in the DOM,
-            // merely hidden -- so by the time the user quits, every tab they
-            // touched is still readable. Capturing only the active one meant a
-            // change made in Img2img was lost the moment they clicked over to
-            // Txt2img and a save fired from there; the session then kept
-            // whatever Img2img values happened to be captured last, which is
-            // how settings "came back wrong" after a restore.
-            const roots = [];
-            for (const el of gradioApp().querySelectorAll('[id^="tab_"]')) {
-                if (el.id.endsWith('-button')) continue;
-                let btn = null;
-                try { btn = gradioApp().querySelector('#' + CSS.escape(el.id + '-button')); } catch (e) { /* odd id */ }
-                const name = btn ? btn.textContent.trim() : null;
-                if (!name || UI_SKIP_TABS.test(name)) continue;
-                roots.push({ name, el });
-            }
-            if (!roots.length) roots.push({ name: tab, el: activeTabRoot() });
-
-            let snap = {};
-            lastScanKinds = {};
-            for (const { name, el } of roots) {
-                const tabSnap = {};
-                scanIncludeHidden = true;
-                let scanned;
-                try { scanned = scanControls(el); } finally { scanIncludeHidden = false; }
-                for (const c of scanned) {
-                    try {
-                        const v = c.get();
-                        // settings only — never image data or absurd blobs
-                        if (typeof v === 'string' && (v.length > 1500 || v.startsWith('data:'))) continue;
-                        tabSnap[c.label] = v;
-                        lastScanKinds[c.kind] = (lastScanKinds[c.kind] || 0) + 1;
-                    } catch (e) { /* unreadable control */ }
-                }
-                // remember which SUB-tab was active (img2img vs Inpaint vs Sketch…):
-                // controls inside inactive sub-tabs aren't scannable, so restore
-                // must return to the same sub-tab before applying values
-                try {
-                    const st = [...el.querySelectorAll('.tab-nav button.selected, [role=tab][aria-selected="true"]')]
-                        .find(b => name === tab ? visible(b) : true);
-                    if (st) tabSnap['__subtab'] = st.textContent.trim();
-                } catch (e) { /* no sub-tabs here */ }
-                if (name === tab) snap = tabSnap;             // handled below, with uiActiveTab
-                else if (Object.keys(tabSnap).length) {
-                    uiSnapshots[name] = Object.assign({}, uiSnapshots[name] || {}, tabSnap);
-                }
-            }
-            // Quicksettings (Checkpoint / VAE / Clip skip / mode radio) live
-            // OUTSIDE every tab, so the per-tab scan above never captures them --
-            // restore could not change the model back. Capture them under a
-            // pseudo-tab; applyUiSnapshots applies it FIRST (the model decides
-            // which other controls even exist).
-            try {
-                const qsRoot = gradioApp().querySelector('#quicksettings');
-                if (qsRoot) {
-                    const qsnap = {};
-                    scanIncludeHidden = true;
-                    let qscanned;
-                    try { qscanned = scanControls(qsRoot); } finally { scanIncludeHidden = false; }
-                    for (const c of qscanned) {
-                        try {
-                            const v = c.get();
-                            if (typeof v === 'string' && (v.length > 1500 || v.startsWith('data:'))) continue;
-                            qsnap[c.label] = v;
-                        } catch (e) { /* unreadable */ }
-                    }
-                    if (Object.keys(qsnap).length) {
-                        uiSnapshots['__quicksettings'] = Object.assign({}, uiSnapshots['__quicksettings'] || {}, qsnap);
-                    }
-                }
-            } catch (e) { /* quicksettings not mounted */ }
-            if (Object.keys(snap).length) {
-                // MERGE over the previous snapshot instead of replacing it: gradio 6
-                // unmounts the contents of closed accordions (gradio 4 kept them in
-                // the DOM hidden), so a scan taken while e.g. Hires fix is collapsed
-                // no longer sees its sub-controls — replacing wholesale would erase
-                // their previously captured values. Stale keys are harmless: apply
-                // type-guards them and unmatched ones are skipped.
-                uiSnapshots[tab] = Object.assign({}, uiSnapshots[tab] || {}, snap);
-                uiActiveTab = tab;
-            }
-        } catch (e) { /* DOM mid-rebuild */ }
-    }
-
-    // A fingerprint of everything Forge's mode machinery rewrites. set_mode
-    // touches the checkpoint, the VAE/text-encoder list, GPU weights and the
-    // resolution/CFG/steps/sampler/scheduler pair on both generate tabs.
-    function settleSignature() {
-        const app = gradioApp();
-        const ids = ['#forge_ui_preset', '#setting_sd_model_checkpoint',
-            '#setting_forge_additional_modules', '#setting_forge_inference_memory',
-            '#txt2img_width', '#txt2img_height', '#txt2img_cfg_scale',
-            '#txt2img_distilled_cfg_scale', '#txt2img_steps',
-            '#txt2img_sampling', '#txt2img_scheduler'];
-        const parts = [];
-        for (const id of ids) {
-            const el = app.querySelector(id);
-            if (!el) { parts.push(''); continue; }
-            parts.push([...el.querySelectorAll('input, textarea, select')]
-                .map(x => (x.type === 'checkbox' ? String(x.checked) : x.value)).join('|'));
-        }
-        return parts.join('~');
-    }
-
-    // Wait until those controls stop moving. Forge answers a mode change in an
-    // async response that lands long after the click returns; without this we
-    // would set the user's values into a UI that is about to overwrite them.
-    async function waitForUiSettle(minMs, maxMs) {
-        const t0 = Date.now();
-        let sig = settleSignature(), stable = 0;
-        while (Date.now() - t0 < (maxMs || 20000)) {
-            await sleep(300);
-            const now = settleSignature();
-            if (now === sig) stable++; else { stable = 0; sig = now; }
-            if (stable >= 3 && Date.now() - t0 >= (minMs || 1200)) return true;
-        }
-        return false;
-    }
-
-    // The speed boost used to be an accordion on each tab and is now one control
-    // in the top bar: move values saved back then to where it lives today.
-    function moveSpeedBoostToBar(snaps, activeTab) {
-        const tabs = Object.keys(snaps || {}).filter(t => t !== '__quicksettings');
-        tabs.sort((a, b) => (b === activeTab) - (a === activeTab));
-        for (const tab of tabs) {
-            for (const key of Object.keys(snaps[tab] || {})) {
-                if (!key.startsWith('First Block Cache')) continue;
-                const last = key.replace(/\s#\d+$/, '').split(' > ').pop();
-                const label = last.startsWith('First Block Cache') ? 'First Block Cache' : last;
-                const qs = snaps['__quicksettings'] = snaps['__quicksettings'] || {};
-                if (!(label in qs)) qs[label] = snaps[tab][key];
-                delete snaps[tab][key];
-            }
-        }
-    }
-
-    async function applyUiSnapshots(snaps, activeTab) {
-        moveSpeedBoostToBar(snaps, activeTab);
-        // closed top-bar panels cannot take focus, which their dropdowns need
-        const qs = gradioApp().querySelector('#quicksettings');
-        qs?.classList.add('fh-restoring');
-        try {
-            return await applySnapshotValues(snaps, activeTab);
-        } finally {
-            qs?.classList.remove('fh-restoring');
-            closeWhatRestoreOpened();
-        }
-    }
-
-    async function applySnapshotValues(snaps, activeTab) {
-        let applied = 0, failed = 0, repaired = 0;
-        const unmatched = [];
-        // label -> value for everything we actually wrote, per tab; the verify
-        // pass at the end re-reads these and puts back whatever drifted.
-        const appliedByTab = {};
-        const expandedAccordions = new Set();   // one expand-click per accordion per restore
-        const tabOrder = Object.keys(snaps || {}).sort((a, b) =>
-            (a === '__quicksettings' ? -1 : b === '__quicksettings' ? 1 : 0));
-        for (const tab of tabOrder) {
-            setActivity('↺ restoring settings on "' + tab + '"…');
-            const pending = new Map(Object.entries(snaps[tab]));
-            const subtab = pending.get('__subtab');
-            pending.delete('__subtab');
-            // Sessions saved before the capture-side guard still carry the
-            // canvas transport binds. Writing a stale "forge-file:" marker back
-            // hands the model a blank white init image (see scanControls), so
-            // drop them here too rather than waiting for the file to heal.
-            for (const k of [...pending.keys()]) {
-                if (/^(fore|back)ground(\s*#\d+)?$/i.test(k)
-                    || /^forge-file:/i.test(String(pending.get(k) || ''))) {
-                    pending.delete(k);
-                }
-            }
-            const isQS = (tab === '__quicksettings');
-            const err = isQS ? null : await switchTab(tab);
-            if (err) { failed += pending.size; continue; }
-            if (subtab) await switchTab(null, subtab);   // best-effort — apply what's visible either way
-            await sleep(300);
-            const wrote = appliedByTab[tab] = appliedByTab[tab] || new Map();
-
-            // The UI-mode radio (sd / xl / flux) is not an ordinary setting:
-            // changing it runs set_mode, which rewrites the checkpoint, the
-            // VAE/text-encoder list, GPU weights and the whole resolution/CFG/
-            // steps/sampler block from that mode's profile -- asynchronously.
-            // Restoring it in label order therefore UNDID the restore: the mode
-            // went in, we moved on and set the user's chroma checkpoint and
-            // their resolution, and then the preset's response landed on top of
-            // both. Apply the mode alone, first, and wait for the UI to stop
-            // moving before touching anything else.
-            if (isQS) {
-                const qs = scanControls(gradioApp().querySelector('#quicksettings'));
-                const mode = qs.find(c => c.el && c.el.closest('#forge_ui_preset'));
-                if (mode) {
-                    for (const [label, value] of [...pending]) {
-                        const c = qs.find(x => x.label === label) || findControl(qs, label);
-                        if (c !== mode) continue;
-                        pending.delete(label);
-                        let cur;
-                        try { cur = mode.get(); } catch (e) { cur = undefined; }
-                        // already in that mode: do NOT replay it. A redundant
-                        // switch costs a full model reload and clobbers exactly
-                        // the values we are here to restore.
-                        if (String(cur) === String(value)) break;
-                        setActivity('↺ switching UI mode to "' + value + '"…');
-                        try {
-                            await mode.set(value);
-                            applied++;
-                            wrote.set(label, value);
-                        } catch (e) {
-                            failed++;
-                            unmatched.push(tab + ': ' + label + ' (' + e.message + ')');
-                        }
-                        await waitForUiSettle(1500, 25000);
-                        break;
-                    }
-                }
-            }
-
-            // Pass 1: checkboxes & radios only — enabling a feature (Soft
-            // inpainting, a ControlNet unit) is what makes its sub-controls
-            // usable. Later passes: everything else, RESCANNING between passes
-            // so controls revealed by pass 1 are found and set.
-            // normalized fallback: profiles saved before label-stabilization
-            // contain decorations like "Unit 1[Depth]" that no longer appear, and
-            // pre-gradio-6 profiles carry whole accordion headers ("Hires. fix ▼
-            // Upscaler …") for InputAccordion toggles — cut at the ▼ marker.
-            const normLabel = s => String(s).toLowerCase()
-                .split('▼')[0]
-                .replace(/\[[^\]]*\]/g, '').replace(/\d+\s*units?/g, '').replace(/\s+/g, ' ').trim();
-            const clickedTabs = new Set();   // one click per inner tab per restore
-            for (let pass = 1; pass <= 10 && pending.size; pass++) {
-                const controls = scanControls(isQS ? gradioApp().querySelector('#quicksettings') : undefined);
-                const normMap = new Map();
-                for (const x of controls) {
-                    const n = normLabel(x.label);
-                    if (!normMap.has(n)) normMap.set(n, x);
-                }
-                // resolve what we can this pass, then apply in dependency order:
-                // toggles first (reveal sections), dropdowns second (ControlNet
-                // RENAMES its sliders when a preprocessor is picked), rest last —
-                // unresolved labels stay pending for the next rescan
-                const found = [];
-                for (const [label, value] of [...pending]) {
-                    const c = controls.find(x => x.label === label)
-                        || normMap.get(normLabel(label))
-                        || findControl(controls, label);
-                    if (c) found.push([label, value, c]);
-                }
-                // 'tab' ranks with the toggles: selecting a tab MOUNTS its
-                // contents (gradio 6 keeps only the active one), so it has to
-                // happen before the values living inside it are looked for.
-                const prio = { checkbox: 0, tab: 0, radio: 1, dropdown: 2 };
-                found.sort((a, b) => (prio[a[2].kind] ?? 3) - (prio[b[2].kind] ?? 3));
-                for (const [label, value, c] of found) {
-                    if (pass === 1 && c.kind !== 'checkbox' && c.kind !== 'radio' && c.kind !== 'tab') continue;
-                    // type guard: a fuzzy label match must never write a value of the
-                    // wrong shape (e.g. "true" into a slider — range inputs silently
-                    // reset to their MIDPOINT on invalid values, which is how Width
-                    // once became 1056). Keep the entry PENDING instead of consuming
-                    // it: the right control may mount in a later pass (accordion
-                    // expansion); leftovers surface as 'not found' at the end.
-                    if ((c.kind === 'slider' || c.kind === 'number') && !isFinite(parseFloat(value))) continue;
-                    if (c.kind === 'checkbox' && String(value) !== 'true' && String(value) !== 'false') continue;
-                    let cur;
-                    try { cur = c.get(); } catch (e) { cur = undefined; }
-                    if (String(cur) === String(value)) { pending.delete(label); continue; }
-                    try {
-                        await c.set(value);
-                        applied++;
-                        wrote.set(label, value);
-                        pending.delete(label);
-                    } catch (e) {
-                        // hard failure (e.g. dropdown option gone) — don't retry
-                        pending.delete(label);
-                        failed++;
-                        unmatched.push(tab + ': ' + label + ' (' + e.message + ')');
-                    }
-                }
-                if (pending.size) {
-                    // gradio 6 mounts a closed accordion's contents only when it opens.
-                    // If pending labels are section-prefixed ("Hires. fix > Denoising
-                    // strength"), expand the matching accordion so the next rescan can
-                    // find them. Click each accordion at most ONCE per restore (the
-                    // body can take >1s to mount — a second click would toggle it shut
-                    // again), then poll until its inputs actually appear.
-                    let revealed = false;
-                    const pathSegs = new Set();
-                    for (const l of pending.keys()) {
-                        for (const seg of String(l).split(' > ').slice(0, -1)) {
-                            const s = seg.trim();
-                            if (s) pathSegs.add(normLabel(s));
-                        }
-                    }
-                    for (const acc of activeTabRoot().querySelectorAll('.gradio-accordion')) {
-                        const title = (acc.querySelector('.label-wrap span')?.textContent || '')
-                            .trim().split('\n')[0].trim();
-                        const nt = normLabel(title);
-                        if (!nt || ![...pathSegs].some(s => nt.startsWith(s) || s.startsWith(nt))) continue;
-                        const bodyHasInputs = () => [...acc.querySelectorAll('input, textarea, select')]
-                            .some(el => !el.closest('.label-wrap'));
-                        if (!bodyHasInputs() && !expandedAccordions.has(title)) {
-                            expandedAccordions.add(title);
-                            const head = acc.querySelector('.label-wrap');
-                            if (head) {
-                                // InputAccordions (Refiner, Hires fix…) treat a header
-                                // click as ENABLE — expand those without toggling the value.
-                                //
-                                // expandOnly() is the safe path, but it is attached in
-                                // onAfterUiUpdate and gradio 6 mounts accordions late, so
-                                // on an unlucky restore it is not there yet. The old
-                                // `&& acc.expandOnly` then fell through to head.click(),
-                                // and a LINKED InputAccordion ties open-state to its
-                                // enable checkbox (inputAccordion.js:23-33: the observer
-                                // sets visibleCheckbox.checked = isOpen() and fires
-                                // onVisibleCheckboxChange) — so opening it switched the
-                                // script ON server-side. That is how a restore enabled the
-                                // Refiner with a foreign checkpoint and swapped the UNet
-                                // partway through sampling. If it cannot be expanded
-                                // safely, leave it shut: a value we fail to restore is
-                                // recoverable, a feature we silently enable is not.
-                                if (acc.classList.contains('input-accordion')) {
-                                    if (!acc.expandOnly) {
-                                        console.log('[forge-ai] not expanding "' + title
-                                            + '" — expandOnly is not ready and a click would enable it');
-                                        continue;
-                                    }
-                                    acc.expandOnly();
-                                } else head.click();
-                                revealed = true;
-                                for (let w = 0; w < 10 && !bodyHasInputs(); w++) await sleep(250);
-                            }
-                        }
-                    }
-                    // gradio 6 also unmounts INACTIVE inner-tab panes (ControlNet
-                    // Unit 0/1/2, Segment Anything's sub-tabs, Replacer's Generation/
-                    // Detection/Inpainting). Click ONE not-yet-selected inner tab whose
-                    // name matches a pending path segment per pass — successive passes
-                    // walk through all needed tabs, applying each pane's values.
-                    if (!revealed) {
-                        // one click per TAB STRIP per pass: sibling tabs are mutually
-                        // exclusive (clicking a second would unmount the first before
-                        // its values apply), but tabs in different strips can be
-                        // opened in the same pass.
-                        const clickedStrips = new Set();
-                        const innerTabs = [...activeTabRoot().querySelectorAll('[role=tab], .tab-nav button')]
-                            .filter(b => visible(b) && !tabBtnSelected(b));
-                        for (const b of innerTabs) {
-                            const strip = b.closest('.tabs') || b.parentElement;
-                            if (clickedStrips.has(strip)) continue;
-                            const name = normLabel(b.textContent);
-                            if (!name || clickedTabs.has(name)) continue;
-                            if (![...pathSegs].some(s => s === name || s.startsWith(name) || name.startsWith(s))) continue;
-                            clickedTabs.add(name);
-                            clickedStrips.add(strip);
-                            b.click();
-                            revealed = true;
-                            await sleep(600);
-                        }
-                    }
-                    // nothing left to reveal and nothing applied this pass -> give up early
-                    if (!revealed && pass > 1) {
-                        const controls2 = scanControls();
-                        const stillFindable = [...pending.keys()].some(l =>
-                            !!(controls2.find(x => x.label === l) || findControl(controls2, l)));
-                        if (!stillFindable) break;
-                    }
-                    await sleep(500);   // let Gradio reveal/rename dependents
-                }
-            }
-            failed += pending.size;
-            for (const label of pending.keys()) unmatched.push(tab + ': ' + label + ' (not found)');
-        }
-        // Verify & repair. Everything above is a write into a UI that answers
-        // asynchronously: a checkpoint switch, a LoRA refresh or a late preset
-        // response can overwrite a value we set several tabs ago, which is how
-        // a restore could finish "successfully" with the wrong model loaded and
-        // the wrong resolution on screen. Re-read what we wrote and put back
-        // what drifted. One round, and no accordion/inner-tab hunting -- those
-        // controls are already mounted from the first pass.
-        for (const tab of tabOrder) {
-            const wrote = appliedByTab[tab];
-            if (!wrote || !wrote.size) continue;
-            const isQS = (tab === '__quicksettings');
-            if (!isQS && await switchTab(tab)) continue;
-            await sleep(200);
-            const controls = scanControls(isQS ? gradioApp().querySelector('#quicksettings') : undefined);
-            let fixedHere = 0;
-            for (const [label, value] of wrote) {
-                const c = controls.find(x => x.label === label) || findControl(controls, label);
-                if (!c) continue;
-                let cur;
-                try { cur = c.get(); } catch (e) { continue; }
-                if (String(cur) === String(value)) continue;
-                setActivity('↺ re-applying "' + label + '" (overwritten while restoring)…');
-                try { await c.set(value); repaired++; fixedHere++; } catch (e) { /* leave it */ }
-            }
-            // a repaired checkpoint/VAE triggers its own reload — let it land
-            // before we go on to check the tabs whose values it can overwrite
-            if (fixedHere && isQS) await waitForUiSettle(800, 15000);
-        }
-
-        if (activeTab) await switchTab(activeTab);
-        setActivity('');
-        if (unmatched.length) console.log('[forge-ai] restore unmatched:', unmatched);
-        window.__faiLastUnmatched = unmatched;   // diagnosable from the console/devtools
-        return { applied, failed, repaired, unmatched };
-    }
-    // NOTE: only Forge UI state (settings & prompts per tab) is saved. The AI
-    // bot itself (chat, run log, best/reference images) deliberately starts
-    // FRESH each session — restore never brings the old conversation back.
-    function autosaveSession() {
-        // Worker-paced: this is a 3s debounce, and browsers throttle
-        // main-thread timers in a hidden tab -- exactly the moment a save
-        // matters most (the user switched away). A throttled debounce could
-        // sit unfired for up to a minute, and any capture it was carrying was
-        // simply lost if the page went away first.
-        const _ft = (typeof forgeTimer !== 'undefined') ? forgeTimer : null;
-        if (_ft) _ft.clearTimeout(sessionSaveTimer); else clearTimeout(sessionSaveTimer);
-        const _later = async () => {
-            try {
-                captureUiSnapshot();   // fold in the latest control values
-                if (!Object.keys(uiSnapshots).length) return;   // never clobber a good save with nothing
-                await apiJSON('/forge-ai/session/save', {
-                    v: 2, ts: Date.now(),
-                    uiSnapshots: uiSnapshots,
-                    uiActiveTab: uiActiveTab,
-                    ...(uiEditedTabsSeeded ? { uiEditedTabs: [...uiEditedTabs] } : {}),
-                }, 60000);
-            } catch (e) { /* autosave is best-effort */ }
-        };
-        sessionSaveTimer = _ft ? _ft.setTimeout(_later, 3000) : setTimeout(_later, 3000);
-    }
-
-    // Restores Forge UI state ONLY (settings & prompts across all saved tabs).
-    // The AI bot's chat/run log is never restored — it starts fresh each session.
-    async function restoreSession() {
-        try {
-            const r = await apiJSON('/forge-ai/session/latest', undefined, 60000);
-            if (!r || !r.exists || !r.state || !r.state.uiSnapshots || !Object.keys(r.state.uiSnapshots).length) {
-                sysMsg('No saved settings snapshot to restore yet.');
-                return;
-            }
-            const s = r.state;
-            uiRestoring = true;
-            try {
-                const res = await applyUiSnapshots(s.uiSnapshots, s.uiActiveTab);
-                uiSnapshots = s.uiSnapshots;
-                uiActiveTab = s.uiActiveTab || uiActiveTab;
-                // Restoring counts as configuring: these tabs hold values the
-                // user chose, and the next save must not treat them as merely
-                // opened and drop them.
-                for (const t of Object.keys(s.uiSnapshots)) if (!t.startsWith('__')) uiEditedTabs.add(t);
-                panel.style.display = 'flex';
-                sysMsg('↺ settings & prompts restored across ' + Object.keys(s.uiSnapshots).length
-                    + ' tab(s) from ' + (s.ts ? new Date(s.ts).toLocaleString() : 'unknown time')
-                    + ': ' + res.applied + ' value(s) applied'
-                    + (res.repaired ? ', ' + res.repaired + ' re-applied after the UI overwrote them' : '')
-                    + (res.failed ? ' (' + res.failed + ' could not be matched — a model/extension may have changed)' : ''));
-                // NAME the ones that did not land. They were only ever written
-                // to the browser console, so "it missed the scheduler" was
-                // something the user had to notice by eye and report, with no
-                // way to tell a value that failed to apply from one that was
-                // never saved. The distinction is the whole diagnosis.
-                if (res.unmatched && res.unmatched.length) {
-                    const shown = res.unmatched.slice(0, 12).join(', ');
-                    sysMsg('⚠ not restored: ' + shown
-                        + (res.unmatched.length > 12 ? ' … and ' + (res.unmatched.length - 12) + ' more' : '')
-                        + ' — these were saved but could not be found on the page.');
-                }
-            } finally {
-                uiRestoring = false;
-            }
-        } catch (e) {
-            uiRestoring = false;
-            sysMsg('Restore failed: ' + e.message);
-        }
-    }
-
-    // "↺ Restore session" + the profile dropdown/💾 live in Forge's top bar,
-    // next to the UI mode radio. Gradio can rebuild that area, so this is
-    // re-run periodically (id-guarded).
-    async function refreshProfileList(sel) {
-        try {
-            const r = await apiJSON('/forge-ai/profiles');
-            const names = (r && r.profiles) || [];
-            sel.innerHTML = '';
-            const ph = document.createElement('option');
-            ph.value = '';
-            ph.textContent = names.length ? '— apply a profile —' : '— no saved profiles —';
-            sel.appendChild(ph);
-            for (const n of names) {
-                const o = document.createElement('option');
-                o.value = n; o.textContent = n;
-                sel.appendChild(o);
-            }
-        } catch (e) { /* backend not up yet */ }
-    }
-
-    function injectRestoreBtn() {
-        try {
-            const root = gradioApp();
-            if (root.querySelector('#fai-session-tools')) return;
-            const anchor = root.querySelector('#quicksettings');
-            if (!anchor) return;
-
-            const wrap = document.createElement('div');
-            wrap.id = 'fai-session-tools';
-
-            const b = document.createElement('button');
-            b.id = 'fai-restore-session';
-            b.textContent = '↺ Restore session';
-            b.title = 'Put back the settings & prompts from your last session, in every tab you used. The AI chat itself always starts fresh.';
-            b.onclick = () => restoreSession();
-
-            // Throwing the saved session away has to happen on BOTH sides at
-            // once. Clearing the file alone never held: this page seeds its
-            // snapshot at boot and never re-syncs, saves MERGE per tab, and the
-            // unload beacon writes the stale copy back on the way out — so a
-            // tab that was cleared server-side simply reappeared on the next
-            // autosave. Empty our own copy FIRST, then the file.
-            const clr = document.createElement('button');
-            clr.id = 'fai-clear-session';
-            clr.textContent = '🗑';
-            clr.title = 'Forget the saved session entirely — settings on screen are untouched, but nothing will be restored until you configure things again';
-            clr.onclick = async () => {
-                if (!confirm('Forget the saved session?\n\nNothing on screen changes. The next Restore will have nothing to put back until you change settings again.')) return;
-                uiSnapshots = {};
-                uiEditedTabs.clear();
-                uiActiveTab = null;
-                lastUiSnapJson = '';
-                const _ft = (typeof forgeTimer !== 'undefined') ? forgeTimer : null;
-                if (_ft) _ft.clearTimeout(sessionSaveTimer); else clearTimeout(sessionSaveTimer);
-                try {
-                    await apiJSON('/forge-ai/session/clear', {}, 30000);
-                    sysMsg('🗑 saved session cleared — this page will start recording again from your next change.');
-                } catch (e) {
-                    sysMsg('Could not clear the saved session: ' + e.message);
-                }
-            };
-
-            const row = document.createElement('div');
-            row.className = 'fai-profile-row';
-            const sel = document.createElement('select');
-            sel.id = 'fai-profile-select';
-            sel.title = 'Saved settings profiles — pick one to apply it to all tabs';
-            const saveBtn = document.createElement('button');
-            saveBtn.id = 'fai-profile-save';
-            saveBtn.textContent = '💾';
-            saveBtn.title = 'Save the current settings & prompts (all tabs visited this session) as a named profile';
-            const delBtn = document.createElement('button');
-            delBtn.id = 'fai-profile-delete';
-            delBtn.textContent = 'Delete';
-            delBtn.title = 'Delete a saved profile: click, then pick the one to delete';
-            const deleting = on => {
-                delBtn.setAttribute('aria-pressed', String(on));
-                delBtn.textContent = on ? 'Cancel' : 'Delete';
-                if (sel.options[0] && sel.options.length > 1) {
-                    sel.options[0].textContent = on ? '— pick one to delete —' : '— apply a profile —';
-                }
-            };
-            delBtn.onclick = () => deleting(delBtn.getAttribute('aria-pressed') !== 'true');
-            const sessionRow = document.createElement('div');
-            sessionRow.className = 'fai-profile-row';
-            sessionRow.append(b, clr);
-            row.append(sel, saveBtn, delBtn);
-            wrap.append(sessionRow, row);
-            anchor.appendChild(wrap);
-
-            refreshProfileList(sel);
-
-            saveBtn.onclick = async () => {
-                const name = (window.prompt('Save current settings as profile name:') || '').trim();
-                if (!name) return;
-                captureUiSnapshot(true);   // force — grab the freshest values now
-                try {
-                    const r = await apiJSON('/forge-ai/profiles/save', {
-                        name: name,
-                        state: { ts: Date.now(), uiSnapshots: uiSnapshots, uiActiveTab: uiActiveTab, kinds: lastScanKinds },
-                    }, 60000);
-                    if (r && r.ok) {
-                        const kindStr = Object.entries(lastScanKinds).map(([k, n]) => n + ' ' + k).join(', ');
-                        sysMsg('💾 profile "' + name + '" saved (' + Object.keys(uiSnapshots).length + ' tab(s): ' + kindStr + ').');
-                        refreshProfileList(sel);
-                    } else {
-                        sysMsg('Profile save failed: ' + ((r && r.error) || 'unknown error'));
-                    }
-                } catch (e) { sysMsg('Profile save failed: ' + e.message); }
-            };
-
-            sel.onchange = async () => {
-                const name = sel.value;
-                sel.value = '';
-                if (!name) return;
-                if (delBtn.getAttribute('aria-pressed') === 'true') {
-                    deleting(false);
-                    if (!confirm('Delete the profile "' + name + '"?\n\nThis cannot be undone.')) return;
-                    try {
-                        const r = await apiJSON('/forge-ai/profiles/delete', { name: name }, 30000);
-                        sysMsg(r && r.ok ? 'Profile "' + name + '" deleted.'
-                            : 'Profile delete failed: ' + ((r && r.error) || 'unknown error'));
-                        refreshProfileList(sel);
-                    } catch (e) { sysMsg('Profile delete failed: ' + e.message); }
-                    return;
-                }
-                try {
-                    const r = await apiJSON('/forge-ai/profiles/get?name=' + encodeURIComponent(name), undefined, 60000);
-                    if (!r || !r.ok || !r.state || !r.state.uiSnapshots) {
-                        sysMsg('Profile load failed: ' + ((r && r.error) || 'empty profile'));
-                        return;
-                    }
-                    uiRestoring = true;
-                    try {
-                        const res = await applyUiSnapshots(r.state.uiSnapshots, r.state.uiActiveTab);
-                        sysMsg('📂 profile "' + name + '" applied: ' + res.applied + ' value(s)'
-                            + (res.failed ? ' (' + res.failed + ' could not be matched)' : ''));
-                    } finally {
-                        uiRestoring = false;
-                    }
-                } catch (e) {
-                    uiRestoring = false;
-                    sysMsg('Profile load failed: ' + e.message);
-                }
-            };
-        } catch (e) { /* DOM not ready yet */ }
-    }
-
     let stopRequested = false;   // set by the ⏹ send-button while busy
-    let chaseMode = true;        // keep optimizing until the user stops
-    let emptyNudges = 0;         // consecutive turns where the model did nothing
-    let lastReplyKey = '';       // for the repeat/stuck-loop detector
-    let repeatCount = 0;
+    const MAX_ROUNDS = 40;
 
-    async function agentTurn() {
-        for (let round = 0; round < 100000; round++) {   // effectively unlimited; ⏹ is the terminator
-            if (stopRequested) { sysMsg('⏹ stopped by you.'); return; }
-            // fold in any message the user sent mid-chase so they can steer live
-            await drainQueueLive();
-            if (stopRequested) { sysMsg('⏹ stopped by you.'); return; }
-            const controls = scanControls();
-            // stable system prompt + conversation (images cached) + volatile state
-            // as a trailing message (only this recomputes when settings change)
-            const payload = { messages: [
-                { role: 'system', content: systemPrompt(controls) },
-                ...messagesForSend(),
-                { role: 'user', content: liveContext(controls) },
-            ] };
-            // Status label: only NEW images cost vision-encode time — everything
-            // sent on a previous turn is already in the server's KV cache (which
-            // now survives the VRAM juggle). Count new vs remembered separately
-            // so "4 images" doesn't read like a full re-read.
-            let nImg = 0, nNew = 0;
-            const urlsThisTurn = new Set();
-            for (const m of payload.messages) {
-                if (!Array.isArray(m.content)) continue;
-                for (const p of m.content) {
-                    if (p.type !== 'image_url' || !p.image_url) continue;
-                    nImg++;
-                    urlsThisTurn.add(p.image_url.url);
-                    if (!sentImageUrls.has(p.image_url.url)) nNew++;
-                }
+    /** Ask the model, and get it going again when it is away. Returns null when that did not work. */
+    async function askModel(makePayload, label) {
+        for (let attempt = 1; !stopRequested; attempt++) {
+            let problem;
+            try {
+                setActivity(attempt === 1 ? label : `🔄 trying again (${attempt})…`);
+                const r = await apiJSON('/forge-ai/chat', makePayload(), 900000);
+                if (!r.error) return r;
+                problem = r;
+            } catch (e) {
+                problem = { error: e.message };
             }
-            const busyLabel = nNew > 0
-                ? `👁 reading ${nNew} new image${nNew > 1 ? 's' : ''}${nImg > nNew ? ` (${nImg - nNew} already in memory)` : ''} + reasoning…`
-                : (nImg > 0 ? `🧠 thinking… (${nImg} image${nImg > 1 ? 's' : ''} in memory)` : '🧠 thinking…');
-            // Resilient chat: keep reconnecting until it succeeds or the user
-            // stops. text-gen can 500 (model warming), park mid-generation, or
-            // die outright — each is recoverable, so never give up on a hiccup.
-            let resp = null;
-            for (let attempt = 1; !stopRequested; attempt++) {
-                try {
-                    setActivity(attempt === 1 ? busyLabel : `🔄 reconnecting to the LLM (try ${attempt})…`);
-                    resp = await apiJSON('/forge-ai/chat', payload, 900000);   // 15 min — Thinking model reasons long
-                    if (resp.error) throw new Error(resp.error);
-                    break;   // success
-                } catch (e) {
-                    if (attempt === 1) sysMsg('Chat hiccup (' + e.message + ') — recovering the LLM…');
-                    // is text-gen actually down, or just reloading? recover accordingly
-                    let up = false;
-                    try { const s = await apiJSON('/forge-ai/status'); up = !!(s.textgen_api_ready && s.model_loaded); } catch (e2) { /* status unreachable */ }
-                    // a cloud/bridge provider has no local server to restart
-                    if (!up && provider === 'local') {
-                        setActivity('🔄 restarting the LLM…');
-                        try { await startLLM(); } catch (e3) { /* keep trying */ }
-                        await waitForLLM(300000);
-                    }
-                    await sleep(Math.min(2000 * attempt, 8000));   // backoff
-                    // after ~6 tries with no luck, pause rather than spin forever
-                    if (attempt >= 6) {
-                        setActivity('');
-                        sysMsg('⚠ Could not reach the LLM after several tries. It may need a manual restart (⏻) or a Forge restart. Your chat is saved — send a message to retry.');
-                        return;
-                    }
-                }
-            }
-            if (stopRequested) { sysMsg('⏹ stopped by you.'); return; }
-            if (!resp) return;
-            setActivity('');
-            // reply arrived → every image in this payload is now in the server's
-            // KV cache; future turns only pay for images not in this set
-            sentImageUrls = urlsThisTurn;
-
-            const raw = resp.reply || '';
-            // Thinking models wrap reasoning in <think>…</think>. Separate it:
-            // the reasoning is shown dimmed but NOT used for tool extraction (it
-            // may contain example JSON) and is NOT kept in history (it's ephemeral).
-            let think = '', reply = raw;
-            const tm = raw.match(/<think>([\s\S]*?)<\/think>/i);
-            if (tm) {
-                think = tm[1].trim();
-                reply = (raw.slice(0, tm.index) + raw.slice(tm.index + tm[0].length)).trim();
-            } else if (/<think>/i.test(raw) && !/<\/think>/i.test(raw)) {
-                // <think> opened but never closed = reasoning got cut off
-                think = raw.replace(/<think>/i, '').trim();
-                reply = '';
-            }
-            if (think) renderThinking(think);
-            messages.push({ role: 'assistant', content: reply || '(thinking…)' });
-            persistChat();
-            renderAssistant(reply);
-
-            const tools = extractTools(reply);
-            const truncated = resp.finish_reason === 'length' || (think && !reply);
-            if (truncated) sysMsg('⚠ reply hit the token limit — asking the model to finish what was cut off');
-
-            // LOOP-BREAKER: if the model emits the same reply twice in a row it
-            // is stuck (usually fighting a guardrail) — stop and hand to the user
-            // rather than spinning until text-gen OOMs.
-            const replyKey = reply.replace(/\s+/g, ' ').trim().slice(0, 300);
-            if (replyKey && replyKey === lastReplyKey) {
-                repeatCount++;
-                if (repeatCount >= 2) {
-                    repeatCount = 0; lastReplyKey = '';
-                    sysMsg('⏸ the assistant is repeating itself (stuck) — I stopped it. It likely wants to change something a guardrail is protecting (e.g. the mask). Tell it what to do, or say the mask/detection is fine.');
-                    return;
-                }
-            } else { repeatCount = 0; lastReplyKey = replyKey; }
-
-            // FORCE FOLLOW-THROUGH: if it said it would change the prompt but did
-            // not actually edit a prompt field, make it do so (it habitually
-            // talks about the prompt then pulls a slider instead). BUT never fire
-            // when it made an inspection/navigation call (get_image, unlock, etc.)
-            // — those are legitimate steps and must be allowed to execute.
-            const navOrInspect = tools.some(t => ['get_image', 'unlock_detection', 'lock_detection', 'switch_tab', 'revert', 'click', 'verdict', 'remember'].includes(t.tool));
-            const saidPrompt = /(adjust|refin|change|updat|modif|edit|rewrit|improv|tweak|emphasi|add to)[^.]{0,45}(positive|negative)[^.]{0,10}prompt/i.test(reply);
-            // The positive prompt is labelled "Prompt", not "Positive prompt" --
-            // that is what scanControls names it and what the model is shown in
-            // the controls listing, so it correctly issues
-            // {"tool":"set","label":"Prompt"}. Requiring the words "positive
-            // prompt" therefore never matched a positive-prompt edit: the turn
-            // was judged as "described a prompt change but did not make one",
-            // nudged, and `continue`d before it could generate -- so it rewrote
-            // the prompt again, was told again that it had not, and looped.
-            // Observed five turns running, with no generation in between.
-            const isPromptLabel = (l) => /\bprompt\b/i.test(l)
-                && !/detection|example|styles|template/i.test(l);
-            const didPromptSet = tools.some(t => t.tool === 'set' && isPromptLabel(String(t.label)));
-            if (saidPrompt && !didPromptSet && !navOrInspect && !stopRequested) {
-                sysMsg('↩ it described a prompt change but did not make one — requiring it');
-                messages.push({ role: 'user', content: '[system] You said the PROMPT is the problem but you did not edit it — you changed a slider instead. That is the failure loop. NOW issue the actual edit: {"tool":"set","label":"Prompt","value":"<the full new positive prompt>"} (and/or "Negative prompt"), then {"tool":"generate"}. Use the label EXACTLY as it appears in the controls listing — the positive prompt is "Prompt". Write the real prompt text; do not adjust a slider this turn.' });
-                persistChat();
+            if (problem.too_long && trimHistory(true)) {
+                sysMsg('The chat got too long for the model, so its oldest part was dropped.');
                 continue;
             }
-            if (!tools.length) {
-                // the model is deliberately asking the user — STOP and wait, do
-                // NOT nudge it (nudging just makes it repeat the same question)
-                if (/NEED INPUT:/i.test(reply)) {
-                    emptyNudges = 0;
-                    sysMsg('⏸ waiting for your answer.');
-                    return;
-                }
-                // the model TRIED to call tools but its JSON was unparseable —
-                // tell it instead of silently doing nothing
-                if (/"tool"\s*:/.test(reply)) {
-                    sysMsg('⚠ the model\'s tool JSON was malformed — asking it to re-issue');
-                    messages.push({ role: 'user', content: '[tool error] your tool call JSON could not be parsed. Re-issue each tool call as its OWN fenced ```json block containing exactly one object, double quotes, no trailing commas, no comments.' });
-                    persistChat();
-                    continue;
-                }
-                if (truncated) {
-                    messages.push({ role: 'user', content: '[system] your reply was cut off at the token limit. Continue where it stopped — re-issue any unfinished tool calls, keep prose minimal.' });
-                    persistChat();
-                    continue;
-                }
-                // chase mode: the model talked but took no action — nudge it to
-                // keep optimizing rather than ending the turn. Cap consecutive
-                // nudges so a genuine question to the user isn't steamrolled.
-                if (chaseMode && !stopRequested) {
-                    emptyNudges++;
-                    if (emptyNudges <= 2) {
-                        messages.push({ role: 'user', content: '[system] keep chasing a better result: make your next change (or re-roll the seed to explore a new composition) and {"tool":"generate"}. If you are genuinely blocked and need my input, say exactly "NEED INPUT:" followed by your question.' });
-                        persistChat();
-                        continue;
-                    }
-                    sysMsg('⏸ paused — the assistant stopped acting. Send a message or it will resume on the next.');
-                    emptyNudges = 0;
-                }
+            if (problem.final) {
+                sysMsg('⚠ ' + problem.error);
+                return null;
+            }
+            if (attempt === 1) sysMsg('Chat hiccup (' + problem.error + '), getting the model back…');
+            let up = false;
+            try { const s = await apiJSON('/forge-ai/status'); up = !!(s.textgen_api_ready && s.model_loaded && !s.sleeping); } catch (e) { /* unreachable */ }
+            // a cloud provider has no local server to restart
+            if (!up && provider === 'local') {
+                setActivity('🔄 restarting the model…');
+                try { await startLLM(); } catch (e) { /* keep trying */ }
+                await waitForLLM(300000);
+            }
+            await sleep(Math.min(2000 * attempt, 8000));
+            if (attempt >= 6) {
+                sysMsg('⚠ The model cannot be reached. Press ⏻ to restart it, or restart Forge. The chat is kept; send a message to try again.');
+                return null;
+            }
+        }
+        return null;
+    }
+
+    const CLAIMS_CHANGE = /\b(is|are) now\b|\b(set|changed|updated|switched|restored|reset|back|lowered|raised|reduced|increased)( back)? to\b|^done\b|\bi(['’]ve| have) (set|changed|updated|switched|added|removed|turned)\b/i;
+
+    async function agentTurn() {
+        let empty = 0, lastCalls = '', same = 0, acted = false, nudge = '';
+        for (let round = 0; round < MAX_ROUNDS; round++) {
+            // a message sent meanwhile steers the work at once
+            if (!stopRequested) await drainQueueLive();
+            if (stopRequested) { sysMsg('⏹ stopped by you.'); return; }
+            trimHistory();
+            // The part that never changes, the conversation, then the live state:
+            // only the last is read again when a setting changes.
+            const payload = () => ({
+                messages: [{ role: 'system', content: systemPrompt() }, ...messagesForSend(), { role: 'user', content: liveContext(allControls()) + nudge }],
+                tools: TOOLS,
+            });
+            // Pictures sent before are still in the model's memory; only new ones take time.
+            const urls = new Set(payload().messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(p => p.type === 'image_url').map(p => p.image_url.url) : []));
+            const fresh = [...urls].filter(u => !sentImageUrls.has(u)).length;
+            const resp = await askModel(payload, fresh ? `👁 looking at ${fresh} new picture${fresh > 1 ? 's' : ''}…` : '🧠 thinking…');
+            setActivity('');
+            if (stopRequested) { sysMsg('⏹ stopped by you.'); return; }
+            if (!resp) return;
+            sentImageUrls = urls;
+
+            // some models write their thinking into the reply itself
+            let reply = resp.reply || '', think = resp.reasoning || '';
+            const inline = /<think>([\s\S]*?)(<\/think>|$)/i.exec(reply);
+            if (inline) {
+                think = think || inline[1];
+                reply = reply.replace(inline[0], '');
+            }
+            reply = reply.trim();
+            if (think.trim()) renderThinking(think.trim());
+
+            const native = (resp.tool_calls || []).map((c, i) => {
+                let args = null;
+                try { args = JSON.parse(c.function.arguments || '{}'); } catch (e) { /* told to the model */ }
+                return { id: c.id || `call_${Date.now()}_${i}`, name: c.function.name, args: args || {}, broken: !args };
+            });
+            // a model (or person) without tool calls writes them as JSON in the text
+            const calls = native.length ? native : extractTools(reply).map(({ tool, ...args }) => ({ name: tool, args }));
+            if (!reply && !calls.length) {
+                if (++empty > 1) { sysMsg('The model gave no answer. Try saying it differently.'); return; }
+                continue;
+            }
+            // A small model sometimes says a setting is changed without changing it.
+            if (!calls.length && !acted && !nudge && CLAIMS_CHANGE.test(reply)) {
+                nudge = `\n[CHECK] You were about to say "${reply.slice(0, 200)}", but nothing was changed for this message. If it asks for a change, make it now with the tools. If not, answer without saying that something was changed.`;
+                continue;
+            }
+            acted = acted || calls.length > 0;
+            const said = { role: 'assistant', content: reply };
+            if (native.length) said.tool_calls = native.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }));
+            messages.push(said);
+            persistChat();
+            renderAssistant(reply);
+            if (!calls.length) {
+                if (resp.finish_reason === 'length') sysMsg('⚠ The answer reached the length limit (Settings → AI Assistant → Max tokens).');
                 return;
             }
-            emptyNudges = 0;
-            if (stopRequested) { sysMsg('⏹ stopped by you — reply shown, tools not executed.'); return; }
-            setActivity('⚙ applying changes…');
-            let followup = await executeTools(tools, controls);
+
+            const now = JSON.stringify(calls.map(c => [c.name, c.args]));
+            same = now === lastCalls ? same + 1 : 0;
+            lastCalls = now;
+
+            setActivity('⚙ working…');
+            const { results, images } = await executeTools(calls);
             setActivity('');
-            if (truncated) {
-                const note = { type: 'text', text: '[system] your previous reply was cut off at the token limit — if any tool calls were truncated, re-issue the missing ones now, compactly.' };
-                if (!followup) followup = [note];
-                else followup.push(note);
-            }
-            if (!followup) return;
-            messages.push({ role: 'user', content: followup });
+            if (native.length) messages.push(...results.map(r => ({ role: 'tool', tool_call_id: r.id, content: r.text, ...(r.failed ? { is_error: true } : {}) })));
+            const parts = native.length ? [] : [{ type: 'text', text: '[tool results]\n' + results.map(r => r.text).join('\n') }];
+            if (images.length) parts.push({ type: 'text', text: '[the picture' + (images.length > 1 ? 's' : '') + ' from your tool call]' }, ...images);
+            if (parts.length) messages.push({ role: 'user', content: parts, auto: true });
             persistChat();
+            if (same >= 2) { sysMsg('⏸ The assistant keeps trying the same thing, so I stopped it. Tell it what to do instead.'); return; }
         }
-        sysMsg('(safety stop after 50 tool rounds — send a message to continue)');
+        sysMsg('⏸ That was a lot of steps for one message. Send another to go on.');
+    }
+
+    /** Drop the oldest exchanges when the chat outgrows the model, never cutting one in half. */
+    function trimHistory(hard) {
+        const size = m => (typeof m.content === 'string' ? m.content.length : (m.content || []).reduce((n, p) => n + (p.text ? p.text.length : 0), 0))
+            + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
+        let total = messages.reduce((n, m) => n + size(m), 0);
+        if (!hard && total < 90000) return false;
+        const goal = Math.min(total, 90000) / 2, starts = messages.map((m, i) => m.role === 'user' && !m.auto ? i : -1).filter(i => i > 0);
+        let cut = 0;
+        for (const i of starts) {
+            if (total <= goal) break;
+            total -= messages.slice(cut, i).reduce((n, m) => n + size(m), 0);
+            cut = i;
+        }
+        messages = messages.slice(cut);
+        return cut > 0;
     }
 
     // ------------------------------------------------------------- UI
@@ -3142,7 +1752,8 @@
     }
 
     function renderThinking(text) {
-        const d = el('div', 'fai-msg fai-think', '🧠 ' + text);
+        const d = el('details', 'fai-msg fai-think');
+        d.append(el('summary', null, '🧠 what it was thinking'), el('div', null, text));
         msgsEl.appendChild(d);
         msgsEl.scrollTop = msgsEl.scrollHeight;
     }
@@ -3185,7 +1796,6 @@
         inputEl.value = '';
         inputEl.style.height = '';   // collapse the auto-grown box back to 2 rows
         queuePaused = false;   // a new send always resumes the queue
-        emptyNudges = 0;
         const item = { text, images: pendingImages.slice() };
         pendingImages = [];
         attachPreview.textContent = '';
@@ -3196,7 +1806,7 @@
     }
 
     // If the LLM stack isn't up, bring it up (unload Forge weights, boot or
-    // warm-reload text-gen) so the user can just type without pressing ⏻.
+    // wake it) so the user can just type without pressing ⏻.
     async function ensureLLM() {
         try {
             const s = await apiJSON('/forge-ai/status');
@@ -3211,18 +1821,20 @@
                     '☁ Claude selected but no API key found. Set ANTHROPIC_API_KEY or create extensions/forge-ai-assistant/anthropic_key.txt.');
                 return false;
             }
-            if (s.textgen_api_ready && s.model_loaded) return true;
+            // asleep (a page reload in the middle of a picture) is not ready:
+            // starting it below wakes it
+            if (s.textgen_api_ready && s.model_loaded && !s.sleeping) return true;
         } catch (e) { /* fall through to start */ }
         if (provider !== 'local') return false;
-        sysMsg('LLM is off — starting it for you… (cold boot can take a minute, warm reload ~10s)');
+        sysMsg('Starting the model…');
         try {
             await startLLM();
         } catch (e) {
-            sysMsg('Failed to start the LLM: ' + e.message);
+            sysMsg('The model did not start: ' + e.message);
             return false;
         }
         const ok = await waitForLLM(300000);
-        sysMsg(ok ? 'LLM ready.' : 'LLM did not come up — check the text-gen console window.');
+        sysMsg(ok ? 'The model is ready.' : 'The model did not start. Forge\'s console window says why.');
         return ok;
     }
 
@@ -3258,6 +1870,7 @@
         let drained = 0;
         while (sendQueue.length && !stopRequested) {
             await consumeQueueItem(sendQueue.shift());
+            turnRuns = 0; emptyPromptSaid = false;
             drained++;
         }
         if (drained) sysMsg('↪ folding in your message…');
@@ -3274,10 +1887,11 @@
                 while (restoring) await sleep(1000);   // LLM coming back up — wait
                 if (!(await ensureLLM())) {
                     queuePaused = true;
-                    sysMsg('⏸ your message is held in the queue — the LLM could not start. Fix the issue (see text-gen console) and press Enter/send to retry.');
+                    sysMsg('⏸ your message is held in the queue — the model could not start. Forge\'s console window says why; press Enter to try again.');
                     break;
                 }
                 await consumeQueueItem(sendQueue.shift());
+                turnRuns = 0; emptyPromptSaid = false;
                 try {
                     await agentTurn();
                 } catch (e) {
@@ -3302,11 +1916,11 @@
     async function onStart() {
         startBtn.disabled = true;
         try {
-            sysMsg('Unloading Forge model & starting text-gen… (model load can take a minute)');
+            sysMsg('Making room on the graphics card and starting the model…');
             await startLLM();
             const ok = await waitForLLM(300000);
-            sysMsg(ok ? 'LLM ready. VRAM is now with text-gen; Forge reloads its model automatically on the next generate.'
-                      : 'LLM did not respond in time — check the text-gen console window.');
+            sysMsg(ok ? 'The model is ready. Forge loads its own again by itself when you generate.'
+                      : 'The model did not answer in time. Forge\'s console window says why.');
         } catch (e) {
             sysMsg('Start failed: ' + e.message);
         } finally {
@@ -3359,7 +1973,7 @@
         statusDot = el('span', 'fai-dot fai-off');
         startBtn = el('button', 'fai-btn', '⏻ Start LLM');
         stopBtn = el('button', 'fai-btn', '⏹ Stop');
-        stopBtn.title = 'Fully shut down text-gen (frees VRAM and RAM). The automatic VRAM juggle uses fast soft-unloads instead.';
+        stopBtn.title = 'Shut the model down and free its memory. Making room for a picture happens by itself.';
         const eyeBtn = el('button', 'fai-btn fai-eye-on', '👁');
         eyeBtn.title = 'Auto-attach source & result images (on)';
         const bestBtn = el('button', 'fai-btn', '⭐');
@@ -3370,13 +1984,12 @@
             if (!img) { sysMsg('No current result to mark as best.'); return; }
             const lastGen = settingsHistory.length ? settingsHistory[settingsHistory.length - 1] : null;
             const gen = lastGen ? lastGen.n : (genCounter || 1);
-            bestResult = { url: img, gen: gen };
-            tieStreak = 0;
+            bestResult = { url: img, gen: gen, user: true };
             if (lastGen) { lastGen.verdict = 'better'; lastGen.note = 'user marked as best'; lastGen.img = img; persistRuns(); }
             sysMsg(`⭐ marked generation #${gen} as the best — judging now compares against it`);
             // tell the running assistant so it stops arguing for the old best
             if (busy || sendQueue.length) {
-                sendQueue.push({ text: `[user override] I marked generation #${gen} as the BEST. Use it as the baseline; judge future results against it. Do not revert to any earlier "best".`, images: [], bubble: renderUser(`⭐ set #${gen} as best`, 0, true) });
+                sendQueue.push({ text: `Run ${gen} is the best one so far. Work from that one.`, images: [], bubble: renderUser(`⭐ set #${gen} as best`, 0, true) });
                 persistQueue();
             }
         };
@@ -3461,7 +2074,7 @@
                 sysMsg('📎 reference image uploaded (high-res) — the AI will use it as a target');
                 // hand it to the assistant right away as a pinned reference
                 messages.push({ role: 'user', content: [
-                    { type: 'text', text: '[REFERENCE IMAGE uploaded by the user — this is a TARGET/reference to match (pose, lighting, style, anatomy, or whatever the user asks). Use it to guide your edits. It stays available for the rest of the session.]' },
+                    { type: 'text', text: '[REFERENCE IMAGE from the user, to match in whatever they ask for]' },
                     { type: 'image_url', image_url: { url: url } },
                 ] });
                 persistChat();
@@ -3501,8 +2114,6 @@
             detectionLocked = true;
             sawMask = false;
             referenceImage = null;
-            cnFailCount = 0;
-            tieStreak = 0;
             sentImageUrls = new Set();
             try { sessionStorage.removeItem('fai_chat'); sessionStorage.removeItem('fai_runs'); sessionStorage.removeItem('fai_queue'); } catch (e) { }
             clearTimeout(botSaveTimer);   // cancel any pending autosave that would resurrect it
@@ -3527,7 +2138,7 @@
         refreshMemory();
         refreshGuidance();
 
-        sysMsg('Hi! Just tell me what you\'re trying to fix — I\'ll start the LLM myself if it\'s off. I can read and move every slider on this tab, and I automatically see your inpaint image and latest result (👁 toggles that). If you run a generation, I\'ll free the VRAM for it and come back after.');
+        sysMsg('Hi! Ask me something, tell me what to set, or say what picture you want. I see the settings on the open tab, your input picture and your newest result (👁 turns the pictures off). I only make a picture when you ask for one.');
 
         // restore the run log from before a page reload
         try {
@@ -3551,7 +2162,7 @@
                     const text = Array.isArray(m.content)
                         ? m.content.filter(p => p.type === 'text').map(p => p.text).join(' ')
                         : String(m.content || '');
-                    if (!text) continue;
+                    if (!text || m.auto || m.role === 'tool') continue;
                     if (m.role === 'assistant') renderAssistant(text);
                     else renderUser(text.length > 400 ? text.slice(0, 400) + '…' : text, 0, false);
                 }
@@ -3560,61 +2171,6 @@
             }
         } catch (e) { /* corrupt save — start fresh */ }
         if (!restoredFromTab) botRestoreLatest();
-
-        // Seed the snapshot map from the stored session WITHOUT touching the UI.
-        //
-        // uiSnapshots was previously seeded only by an explicit Restore click,
-        // so a session where the user never clicked Restore autosaved a map
-        // holding just the tabs they happened to open -- and that replaced the
-        // stored file wholesale. Every tab they did not visit silently fell out
-        // of the session, one boot at a time. Seeding first makes autosave
-        // ADDITIVE: this session's values win, everything else is carried over.
-        // Nothing is applied to any control here -- this is bookkeeping only.
-        (async () => {
-            try {
-                const r = await apiJSON('/forge-ai/session/latest', undefined, 60000);
-                const stored = r && r.exists && r.state && r.state.uiSnapshots;
-                if (!stored) return;
-                for (const [tab, snap] of Object.entries(stored)) {
-                    uiSnapshots[tab] = Object.assign({}, snap, uiSnapshots[tab] || {});
-                }
-                // A tab that earned its place in the stored session keeps it:
-                // without this, the first save of a new boot would drop every
-                // tab the user had not yet re-edited.
-                //
-                // Deliberately NOT falling back to Object.keys(stored) when the
-                // field is absent. A session written before this existed has no
-                // record of WHERE its edits happened, and treating every tab in
-                // it as edited re-admitted precisely the tabs the gate exists to
-                // remove -- permanently, since restoring then re-marks them as
-                // edited. A legacy session re-earns a tab the moment it is
-                // actually touched, which is the whole point.
-                for (const t of (r.state.uiEditedTabs || [])) uiEditedTabs.add(t);
-            } catch (e) { /* no stored session yet */ } finally {
-                // Seeded means "we have finished asking", not "we found
-                // something". A fresh install with no stored session, or a
-                // failed read, must still let the gate work -- otherwise the
-                // field would be withheld forever and untouched tabs would
-                // start accumulating again.
-                uiEditedTabsSeeded = true;
-            }
-
-            // The connection watchdog reloads the page by itself when the server
-            // comes back with a new boot id. That reload is not something the
-            // user asked for -- they were mid-session and the server went away --
-            // and it only carried the PROMPTS across, so everything else came
-            // back at defaults and had to be clicked back by hand. When the
-            // watchdog leaves this note, put the session back automatically.
-            // Cleared first: a restore that fails must not retry on every reload.
-            try {
-                if (sessionStorage.getItem('fa-restore-after-reload')) {
-                    sessionStorage.removeItem('fa-restore-after-reload');
-                    await sleep(1200);            // let the tabs finish mounting
-                    sysMsg('↻ The server restarted and the page reloaded — putting your settings back.');
-                    await restoreSession();
-                }
-            } catch (e) { /* restore is best-effort */ }
-        })();
 
         // restore messages that were still queued (never made it into the chat)
         // when the page reloaded — e.g. the first question of a session sent
@@ -3632,112 +2188,6 @@
             }
         } catch (e) { /* corrupt save — start fresh */ }
 
-        // top-bar "↺ Restore session" button + hint when a previous session
-        // exists after a full Forge/browser restart (sessionStorage is empty)
-        injectRestoreBtn();
-        setInterval(injectRestoreBtn, 10000);
-
-        // EVENT-DRIVEN capture: scanning the whole page is expensive (forced
-        // reflows on 250+ controls), so it only runs after the user actually
-        // edited something — never on an idle timer. This was a major source
-        // of UI jank when it polled every 4s.
-        // Only events the USER caused count (ev.isTrusted): gradio dispatches
-        // synthetic input/change storms during page init and preset application,
-        // which used to mark a fresh, untouched page dirty — its DEFAULT values
-        // then autosaved over the real last session, so Restore brought back a
-        // blank slate instead of the user's work. Synthetic events (scripts,
-        // the restart-watchdog's prompt restore, the AI driver) never arm saves.
-        let uiDirty = false;
-        let userTouched = false;
-        const markUiDirty = (ev) => {
-            if (!ev || !ev.isTrusted) return;
-            uiDirty = true;
-            userTouched = true;
-            // ...and remember WHERE, so a tab that was only looked at never
-            // makes it into the session. Quicksettings sits outside the tab
-            // bodies; an edit there says nothing about the tab on screen.
-            if (uiRestoring) return;
-            const t = ev.target;
-            if (t && t.closest && t.closest('#quicksettings')) return;
-            const tab = currentTabName();
-            if (tab) uiEditedTabs.add(tab);
-        };
-        gradioApp().addEventListener('input', markUiDirty, true);
-        gradioApp().addEventListener('change', markUiDirty, true);
-
-        // Snapshot the tab we are LEAVING, before its controls unmount.
-        //
-        // captureUiSnapshot() can only read the ACTIVE tab (gradio 6 unmounts
-        // the rest), and the 5s poll additionally skips while a generation runs
-        // or the tab is hidden. So a value changed and then followed by a tab
-        // switch -- or by hitting Generate -- was never snapshotted, and because
-        // snapshots MERGE, the previous value survived in the session forever.
-        // Detection is STRUCTURAL, not identity-based: the page renders more
-        // than one element per tab (a nav button and a role=tab), so comparing
-        // against topTabButtons() silently missed the one actually clicked.
-        // Capture is cheap and idempotent, so over-capturing beats missing.
-        const captureBeforeLeaving = (ev) => {
-            // Same guard the unload beacon uses: on a page nobody has typed into,
-            // every control still reads its ui-config DEFAULT. Saving that would
-            // merge defaults over the stored session and quietly destroy it
-            // before the user ever got to press Restore.
-            if (!userTouched || !ev.isTrusted || uiRestoring) return;
-            const t = ev.target;
-            if (!t || !t.closest) return;
-            const isGenerate = !!t.closest('button[id$="_generate"]');
-            // Only the TOP-LEVEL tab strip counts as "leaving". The previous
-            // test -- any button with a `.tabs` ancestor -- was true for every
-            // button on the page (the whole UI sits inside #tabs), so a full
-            // multi-tab capture ran on each accordion header, each icon
-            // button, each ⟳: measured 25-50 ms of scanControls per click,
-            // and twice, because the handler was also registered on
-            // gradioApp(), which IS document under gradio 6.
-            let isTab = false;
-            if (!isGenerate) {
-                const btn = t.closest('[role=tab], .tab-nav > button');
-                const top = gradioApp().getElementById('tabs');
-                isTab = !!btn && !!top && btn.closest('.tabs, #tabs') === top;
-            }
-            if (!isGenerate && !isTab) return;
-            try {
-                captureUiSnapshot(true);   // force: bypasses the `busy` guard
-                uiDirty = false;
-                autosaveSession();
-            } catch (e) { /* never block the click */ }
-        };
-        document.addEventListener('click', captureBeforeLeaving, true);
-        setInterval(() => {
-            if (!uiDirty || document.hidden || busy || uiRestoring) return;
-            uiDirty = false;
-            captureUiSnapshot();
-            const j = uiActiveTab && uiSnapshots[uiActiveTab] ? JSON.stringify(uiSnapshots[uiActiveTab]) : '';
-            if (j && j !== lastUiSnapJson) {
-                lastUiSnapJson = j;
-                autosaveSession();
-            }
-        }, 5000);
-        // final snapshot on page close — catches tweaks made in the last few
-        // seconds (e.g. ControlNet changes right before closing Forge)
-        window.addEventListener('beforeunload', () => {
-            try {
-                if (!userTouched) return;   // untouched page (fresh load, watchdog reload, headless visit) must never overwrite the last real session
-                captureUiSnapshot(true);
-                if (!Object.keys(uiSnapshots).length) return;   // never clobber a good save with nothing
-                const blob = new Blob(
-                    [JSON.stringify({ v: 2, ts: Date.now(), uiSnapshots: uiSnapshots,
-                        uiActiveTab: uiActiveTab,
-                        ...(uiEditedTabsSeeded ? { uiEditedTabs: [...uiEditedTabs] } : {}) })],
-                    { type: 'application/json' });
-                navigator.sendBeacon('/forge-ai/session/save', blob);
-            } catch (e) { /* best-effort */ }
-        });
-        apiJSON('/forge-ai/session/info').then(i => {
-            if (i && i.exists) {
-                sysMsg('💾 Settings & prompts from your last session are saved' + (i.ts ? ' (' + new Date(i.ts).toLocaleString() + ')' : '')
-                    + ' — click "↺ Restore session" (top left, next to the UI mode) to put them back. The chat always starts fresh.');
-            }
-        }).catch(() => { });
-
         // Worker-paced so it keeps running when the tab is unfocused. The
         // cadence adapts: a 3s beat is only worth its cost while the assistant
         // is actually in use. Idle -- panel never opened, nothing generating --
@@ -3747,8 +2197,10 @@
         // there is nothing to watch.
         (async () => {
             for (;;) {
-                var active = panelEverOpened || busy || (typeof uiRestoring !== 'undefined' && uiRestoring);
+                var active = panelEverOpened || busy;
                 await sleep(active ? 3000 : 20000);
+                // a closed panel with nothing going on costs nothing
+                if (!busy && panel.style.display === 'none') continue;
                 try { await watchdog(); } catch (e) { /* keep ticking */ }
             }
         })();

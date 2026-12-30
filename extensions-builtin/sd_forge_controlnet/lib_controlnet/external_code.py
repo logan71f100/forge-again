@@ -179,6 +179,8 @@ class ControlNetUnit:
     guidance_end: float = 1.0
     pixel_perfect: bool = False
     control_mode: Union[ControlMode, int, str] = ControlMode.BALANCED
+    # What a union model is told the control picture is, when no preprocessor says so.
+    control_type: str = "All"
     save_detected_map: bool = True
 
     @staticmethod
@@ -200,6 +202,7 @@ class ControlNetUnit:
             "guidance_end",
             "pixel_perfect",
             "control_mode",
+            "control_type",
             "hr_option",
         )
 

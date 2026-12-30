@@ -81,6 +81,8 @@ class FreeUForForge(scripts.Script):
     except:
         presets = presets_builtin
 
+    only_for = "unet"
+
     def title(self):
         return "FreeU Integrated (SD 1.x, SD 2.x, SDXL)"
 

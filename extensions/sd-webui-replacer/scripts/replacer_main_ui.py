@@ -27,6 +27,8 @@ script_callbacks.on_ui_tabs(on_ui_tabs)
 
 
 def mountDedicatedPage(demo, app):
+    if demo is None:    # --nowebui
+        return
     try:
         path = getDedicatedPagePath()
         app.add_api_route(f"{path}/internal/progress",

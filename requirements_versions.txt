@@ -8,34 +8,36 @@ clean-fid==0.1.35
 diskcache==5.6.3
 einops==0.8.2
 facexlib==0.3.0
-# PORT TARGET: gradio 6 (current line) — full modernization, one migration.
-# Chain: gradio 6 needs hub>=1.2 -> transformers must be 5.x (needs hub>=1.5).
 fastapi>=0.115.2
-starlette>=1.7.0   # security floor raised past CVE-2026-54283 form-limit DoS (gradio 6 allows <2)
+starlette>=1.7.0   # security floor raised past CVE-2026-54283 form-limit DoS
 python-multipart>=0.0.30   # security floor: CVE-2026-40347 / CVE-2026-53539 parser DoS
-gradio==6.34.0
+uvicorn>=0.51   # the web server
 httpcore
 inflection==0.5.1
 jsonmerge==1.8.0
 joblib>=1.3   # imported by the builtin soft-inpainting script; not pulled in as a hard dep otherwise (issue #10)
-kornia==0.8.3   # LaMa inpaint preprocessor (ffc -> spatial_transform -> geometry.transform.rotate): identical output to 0.6.7
+kornia==0.10.0   # LaMa inpaint preprocessor (ffc -> spatial_transform -> geometry.transform.rotate): same output as 0.8.3
 lark==1.1.2
-numpy>=2.5.3   # forced to 2.x by transformers5/diffusers/gradio6 (was 1.26.2)
+numpy>=2.5.3   # forced to 2.x by transformers5/diffusers (was 1.26.2)
 numba>=0.67   # numba 0.66 caps numpy<2.5 and refuses to import above it; 0.67 allows <2.6 (only facexlib.tracking uses it)
 omegaconf==2.2.3
-open-clip-torch==2.20.0
+open-clip-torch==2.24.0   # the newest one the SUPIR extension's text model runs on: from 2.26 on the text comes batch-first
 piexif==1.1.3
-protobuf==3.20.3   # security: clears CVE-2022-1941; capped <4 by open-clip-torch 2.20.0 (CLIP text-encoder dep)
-# onnxruntime is pulled in (unpinned) by the ControlNet/legacy-preprocessor
-# extensions at startup. Its latest (1.27) requires protobuf>=4.25.8, which
-# fought open-clip-torch's protobuf<4 cap -- a tug-of-war on every launch
-# (issue #8). Pin to 1.19.2, the newest release that leaves protobuf unpinned
-# (so protobuf 3.20.3 satisfies it), has cp312 wheels and numpy-2 support. With
-# it already installed, the extensions' unpinned `onnxruntime` is satisfied and
-# never upgrades, so protobuf is no longer disturbed.
-onnxruntime==1.19.2
+pandas>=3.0.3   # tables in the UI, and the LaMa inpaint preprocessor
+protobuf==7.37.1   # open-clip-torch no longer caps it (<4) since 2.23, which also held onnxruntime back (issue #8)
+# The ControlNet preprocessors. Pinned here because their own requirements name no
+# version, so an installed one would never be renewed.
+onnxruntime==1.32.0
+onnx==1.24.0   # for insightface
+insightface==2.2   # FaceID and InstantID; pure Python since 2.x, nothing to compile
+mediapipe==1.5.0
+opencv-python==5.1.0.95
+opencv-contrib-python==5.1.0.95   # mediapipe needs it; both write the same cv2 folder, so keep them the same
+timm==1.0.32
 psutil>=5.9.5
 pytorch_lightning==2.6.6
+pytz
+PyYAML>=6.0.3
 resize-right==0.0.2
 safetensors>=0.8.0   # high-level safetensors.torch API unchanged; required by transformers 5.17+/diffusers 0.40+
 scikit-image>=0.24   # numpy-2 compatible build (0.21 was numpy-1 ABI)
@@ -50,13 +52,9 @@ torchsde==0.2.6
 transformers==5.27.1   # 5.25+ fixes GHSA-p9cj-vqc4-6qf6 and needs hub>=2.4
 httpx>=0.26
 pillow-avif-plugin==1.6.0
-diffusers==0.43.0   # matches the safetensors>=0.8 note above
-# gradio_rangeslider has NO gradio-6 build — ControlNet Timestep Range gets
-# paired gr.Sliders (or a 6-native component) during the ControlNet port stage
-# gradio_rangeslider==0.0.8
-gradio_imageslider==0.0.20
+diffusers==0.44.0   # matches the safetensors>=0.8 note above
 loadimg==0.5.0
 tqdm>=4.70.1
 peft==0.22.0
 pydantic==2.13.5
-huggingface-hub>=2.4,<3.0   # transformers 5.25+ needs >=2.4; gradio 6.34 and diffusers 0.43 cap it at <3
+huggingface-hub>=2.4,<3.0   # transformers 5.25+ needs >=2.4; diffusers 0.43 caps it at <3

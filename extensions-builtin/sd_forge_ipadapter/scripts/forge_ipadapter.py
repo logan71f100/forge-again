@@ -33,6 +33,7 @@ class PreprocessorClipVisionForIPAdapter(PreprocessorClipVision):
 class PreprocessorClipVisionWithInsightFaceForIPAdapter(PreprocessorClipVisionForIPAdapter):
     def __init__(self, name, url, filename):
         super().__init__(name, url, filename)
+        self.sorting_priority = 10          # needs a package that is not part of Forge
         self.cached_insightface = None
 
     def load_insightface(self):
@@ -41,9 +42,10 @@ class PreprocessorClipVisionWithInsightFaceForIPAdapter(PreprocessorClipVisionFo
         return self.cached_insightface
 
     def __call__(self, input_image, resolution, slider_1=None, slider_2=None, slider_3=None, **kwargs):
+        insightface = self.load_insightface()       # may be missing: say so before anything is downloaded
         cond = dict(
             clip_vision=self.load_clipvision(),
-            insightface=self.load_insightface(),
+            insightface=insightface,
             image=numpy_to_pytorch(input_image),
             weight_type="original",
             noise=0.0,
@@ -85,11 +87,13 @@ class PreprocessorInsightFaceForInstantID(Preprocessor):
         return cond
 
 
-add_supported_preprocessor(PreprocessorClipVisionForIPAdapter(
+usual = PreprocessorClipVisionForIPAdapter(
     name='CLIP-ViT-H (IPAdapter)',
     url='https://huggingface.co/h94/IP-Adapter/resolve/main/models/image_encoder/model.safetensors',
     filename='CLIP-ViT-H-14.safetensors'
-))
+)
+usual.sorting_priority = 30     # most IP-Adapters are made for this one
+add_supported_preprocessor(usual)
 
 add_supported_preprocessor(PreprocessorClipVisionForIPAdapter(
     name='CLIP-ViT-bigG (IPAdapter)',

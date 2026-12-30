@@ -5,12 +5,13 @@ import cv2
 import torch
 
 import modules.scripts as scripts
-from modules import shared, script_callbacks, masking, images
+from modules import errors, shared, script_callbacks, masking, images
 from modules.ui_components import InputAccordion
+from modules.util import NotDownloaded
 from modules.api.api import decode_base64_to_image
 import gradio as gr
 
-from lib_controlnet import global_state, external_code
+from lib_controlnet import global_state, external_code, recommended
 from lib_controlnet.external_code import ControlNetUnit
 from lib_controlnet.utils import align_dim_latent, set_numpy_seed, crop_and_resize_image, \
     prepare_mask, judge_image_type
@@ -25,11 +26,12 @@ from lib_controlnet.enums import HiResFixOption
 from lib_controlnet.api import controlnet_api
 
 import numpy as np
+import dataclasses
 import functools
 
 from PIL import Image
 from modules_forge.shared import try_load_supported_control_model
-from modules_forge.supported_controlnet import ControlModelPatcher
+from modules_forge.supported_controlnet import ControlModelPatcher, kind_of_checkpoint
 
 # Gradio 3.32 bug fix
 import tempfile
@@ -43,6 +45,50 @@ global_state.update_controlnet_filenames()
 @functools.lru_cache(maxsize=shared.opts.data.get("control_net_model_cache_size", 5))
 def cached_controlnet_loader(filename):
     return try_load_supported_control_model(filename)
+
+
+def read_picture(path):
+    """A picture as RGB, whatever its name: OpenCV cannot open every path on Windows."""
+    data = np.fromfile(path, dtype=np.uint8)
+    image = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+    if image is None:
+        raise ValueError(f'"{os.path.basename(path)}" cannot be read as a picture.')
+    return np.ascontiguousarray(image[:, :, ::-1]).copy()
+
+
+def pictures_in(folder, what):
+    if not folder:
+        raise ValueError(f"no {what} folder is given in the Batch Folder tab.")
+    if not os.path.isdir(folder):
+        raise ValueError(f'the {what} folder "{folder}" does not exist.')
+    found = [f for f in shared.listfiles(folder) if f.lower().endswith(('.jpg', '.jpeg', '.png', '.bmp', '.webp'))]
+    if not found:
+        raise ValueError(f'there are no pictures in the {what} folder "{folder}".')
+    return found
+
+
+# What X/Y/Z plot sets on the job -> the field of the unit
+PLOT_FIELDS = {
+    "control_net_enabled": "enabled",
+    "control_net_module": "module",
+    "control_net_model": "model",
+    "control_net_weight": "weight",
+    "control_net_resize_mode": "resize_mode",
+    "control_net_control_mode": "control_mode",
+    "control_net_guidance_start": "guidance_start",
+    "control_net_guidance_end": "guidance_end",
+    "control_net_pres": "processor_res",
+    "control_net_pthr_a": "threshold_a",
+    "control_net_pthr_b": "threshold_b",
+}
+
+
+def every_picture(prepared, p):
+    """With more control pictures than fit in one batch: those for the batch that is being made."""
+    if not isinstance(prepared, torch.Tensor) or len(prepared) <= p.batch_size:
+        return prepared
+    start = getattr(p, 'iteration', 0) * p.batch_size
+    return prepared[[(start + i) % len(prepared) for i in range(p.batch_size)]].contiguous()
 
 
 class ControlNetCachedParameters:
@@ -105,13 +151,18 @@ class ControlNetForForgeOfficial(scripts.Script):
             self.paste_field_names = infotext.paste_field_names
         return tuple(controls)
 
-    def get_enabled_units(self, units):
-        # Parse dict from API calls.
+    def get_enabled_units(self, units, p=None):
+        # Parse dict from API calls. Copies, because the units are filled in further on.
         units = [
-            ControlNetUnit.from_dict(unit) if isinstance(unit, dict) else unit
+            ControlNetUnit.from_dict(unit) if isinstance(unit, dict) else dataclasses.replace(unit)
             for unit in units
         ]
-        assert all(isinstance(unit, ControlNetUnit) for unit in units)
+        for name, field in PLOT_FIELDS.items():
+            value = getattr(p, name, None)
+            # one value is for the first unit; a list has one for each
+            for unit, v in zip(units, value if isinstance(value, list) else [value]):
+                if v is not None:
+                    setattr(unit, field, v)
         enabled_units = [x for x in units if x.enabled]
         return enabled_units
 
@@ -163,41 +214,24 @@ class ControlNetForForgeOfficial(scripts.Script):
         resize_mode = external_code.resize_mode_from_value(unit.resize_mode)
 
         if unit.input_mode == external_code.InputMode.MERGE:
+            if not unit.batch_input_gallery:
+                raise ValueError("no pictures are uploaded in the Batch Upload tab.")
+            masks = unit.batch_mask_gallery or []
             for idx, item in enumerate(unit.batch_input_gallery):
-                img_path = item[0]
-                logger.info(f'Try to read image: {img_path}')
-                img = np.ascontiguousarray(cv2.imread(img_path)[:, :, ::-1]).copy()
                 mask = None
-                if unit.batch_mask_gallery is not None and len(unit.batch_mask_gallery) > 0:
-                    if len(unit.batch_mask_gallery) >= len(unit.batch_input_gallery):
-                        mask_path = unit.batch_mask_gallery[idx]['name']
-                    else:
-                        mask_path = unit.batch_mask_gallery[0]['name']
-                    mask = np.ascontiguousarray(cv2.imread(mask_path)[:, :, ::-1]).copy()
-                if img is not None:
-                    image_list.append([img, mask])
+                if masks:
+                    mask = read_picture(masks[idx if len(masks) >= len(unit.batch_input_gallery) else 0][0])
+                image_list.append([read_picture(item[0]), mask])
         elif unit.input_mode == external_code.InputMode.BATCH:
-            image_list = []
-            image_extensions = ['.jpg', '.jpeg', '.png', '.bmp']
-            batch_image_files = shared.listfiles(unit.batch_image_dir)
+            batch_image_files = pictures_in(unit.batch_image_dir, "input")
             for batch_modifier in getattr(unit, 'batch_modifiers', []):
                 batch_image_files = batch_modifier(batch_image_files, p)
+            masks = pictures_in(unit.batch_mask_dir, "mask") if unit.batch_mask_dir else []
             for idx, filename in enumerate(batch_image_files):
-                if any(filename.lower().endswith(ext) for ext in image_extensions):
-                    img_path = os.path.join(unit.batch_image_dir, filename)
-                    logger.info(f'Try to read image: {img_path}')
-                    img = np.ascontiguousarray(cv2.imread(img_path)[:, :, ::-1]).copy()
-                    mask = None
-                    if unit.batch_mask_dir:
-                        batch_mask_files = shared.listfiles(unit.batch_mask_dir)
-                        if len(batch_mask_files) >= len(batch_image_files):
-                            mask_path = batch_mask_files[idx]
-                        else:
-                            mask_path = batch_mask_files[0]
-                        mask_path = os.path.join(unit.batch_mask_dir, mask_path)
-                        mask = np.ascontiguousarray(cv2.imread(mask_path)[:, :, ::-1]).copy()
-                    if img is not None:
-                        image_list.append([img, mask])
+                mask = None
+                if masks:
+                    mask = read_picture(masks[idx if len(masks) >= len(batch_image_files) else 0])
+                image_list.append([read_picture(filename), mask])
         else:
             a1111_i2i_image = getattr(p, "init_images", [None])[0]
             a1111_i2i_mask = getattr(p, "image_mask", None)
@@ -218,7 +252,7 @@ class ControlNetForForgeOfficial(scripts.Script):
                 resize_mode = external_code.resize_mode_from_value(getattr(p, 'resize_mode', unit.resize_mode))
                 image = HWC3(np.asarray(a1111_i2i_image))
                 using_a1111_data = True
-            elif (unit_image < 5).all() and (unit_image_fg > 5).any():
+            elif unit_image_fg is not None and (unit_image < 5).all() and (unit_image_fg > 5).any():
                 image = unit_image_fg
             else:
                 image = unit_image
@@ -314,6 +348,11 @@ class ControlNetForForgeOfficial(scripts.Script):
         preprocessor = global_state.get_preprocessor(unit.module)
 
         input_list, resize_mode = self.get_input_data(p, unit, preprocessor, h, w)
+        made = p.batch_size * getattr(p, 'n_iter', 1)
+        if len(input_list) > made:
+            gr.Info(f"ControlNet has {len(input_list)} pictures, and {made} will be used. Set Batch count to {-(-len(input_list) // p.batch_size)} to use them all.")
+        if 'Inpaint' in preprocessor.tags and any(mask is None for _, mask in input_list):
+            raise ValueError("it needs a mask. Paint over the part to change, or tick Use Mask.")
         preprocessor_outputs = []
         control_masks = []
         preprocessor_output_is_image = False
@@ -361,13 +400,20 @@ class ControlNetForForgeOfficial(scripts.Script):
         else:
             hr_option = HiResFixOption.BOTH
 
-        alignment_indices = [i % len(preprocessor_outputs) for i in range(p.batch_size)]
+        def for_each(pictures):
+            """One for each picture of a batch, and all of them when there are more."""
+            count = max(p.batch_size, len(pictures))
+            return torch.cat(pictures, dim=0)[[i % len(pictures) for i in range(count)]].contiguous()
+
         def attach_extra_result_image(img: np.ndarray, is_high_res: bool = False):
             if (
                 (is_high_res and hr_option.high_res_enabled) or
                 (not is_high_res and hr_option.low_res_enabled)
             ) and unit.save_detected_map:
-                p.extra_result_images.append(img)
+                if not shared.opts.data.get("control_net_no_detectmap", False):
+                    p.extra_result_images.append(img)
+                if shared.opts.data.get("control_net_detectmap_autosaving", False) and unit.module != 'None':
+                    self.save_detected_map(p, unit, img)
 
         if preprocessor_output_is_image:
             params.control_cond = []
@@ -378,14 +424,14 @@ class ControlNetForForgeOfficial(scripts.Script):
                 attach_extra_result_image(external_code.visualize_inpaint_mask(control_cond))
                 params.control_cond.append(numpy_to_pytorch(control_cond).movedim(-1, 1))
 
-            params.control_cond = torch.cat(params.control_cond, dim=0)[alignment_indices].contiguous()
+            params.control_cond = for_each(params.control_cond)
 
             if has_high_res_fix:
                 for preprocessor_output in preprocessor_outputs:
                     control_cond_for_hr_fix = crop_and_resize_image(preprocessor_output, resize_mode, hr_y, hr_x)
                     attach_extra_result_image(external_code.visualize_inpaint_mask(control_cond_for_hr_fix), is_high_res=True)
                     params.control_cond_for_hr_fix.append(numpy_to_pytorch(control_cond_for_hr_fix).movedim(-1, 1))
-                params.control_cond_for_hr_fix = torch.cat(params.control_cond_for_hr_fix, dim=0)[alignment_indices].contiguous()
+                params.control_cond_for_hr_fix = for_each(params.control_cond_for_hr_fix)
             else:
                 params.control_cond_for_hr_fix = params.control_cond
         else:
@@ -410,9 +456,9 @@ class ControlNetForForgeOfficial(scripts.Script):
                     control_mask_for_hr_fix = numpy_to_pytorch(control_mask_for_hr_fix).movedim(-1, 1)[:, :1]
                     params.control_mask_for_hr_fix.append(control_mask_for_hr_fix)
 
-            params.control_mask = torch.cat(params.control_mask, dim=0)[alignment_indices].contiguous()
+            params.control_mask = for_each(params.control_mask)
             if has_high_res_fix:
-                params.control_mask_for_hr_fix = torch.cat(params.control_mask_for_hr_fix, dim=0)[alignment_indices].contiguous()
+                params.control_mask_for_hr_fix = for_each(params.control_mask_for_hr_fix)
             else:
                 params.control_mask_for_hr_fix = params.control_mask
 
@@ -423,7 +469,8 @@ class ControlNetForForgeOfficial(scripts.Script):
             assert unit.model != 'None', 'You have not selected any control model!'
             model_filename = global_state.get_controlnet_filename(unit.model)
             params.model = cached_controlnet_loader(model_filename)
-            assert params.model is not None, logger.error(f"Recognizing Control Model failed: {model_filename}")
+            if params.model is None:
+                raise ValueError("this file is not a control model that Forge knows.")
 
         params.preprocessor = preprocessor
 
@@ -466,6 +513,7 @@ class ControlNetForForgeOfficial(scripts.Script):
         else:
             cond = params.control_cond
             mask = params.control_mask
+        cond, mask = every_picture(cond, p), every_picture(mask, p)
 
         kwargs.update(dict(
             unit=unit,
@@ -533,14 +581,14 @@ class ControlNetForForgeOfficial(scripts.Script):
         """
         preprocessor = global_state.get_preprocessor(unit.module)
 
-        if unit.processor_res < 0:
+        if unit.processor_res < 64:     # not set, or the placeholder of a preprocessor without a resolution
             unit.processor_res = int(preprocessor.slider_resolution.gradio_update_kwargs.get('value', 512))
 
         if unit.threshold_a < 0:
-            unit.threshold_a = int(preprocessor.slider_1.gradio_update_kwargs.get('value', 1.0))
+            unit.threshold_a = preprocessor.slider_1.gradio_update_kwargs.get('value', 1.0)
 
         if unit.threshold_b < 0:
-            unit.threshold_b = int(preprocessor.slider_2.gradio_update_kwargs.get('value', 1.0))
+            unit.threshold_b = preprocessor.slider_2.gradio_update_kwargs.get('value', 1.0)
 
         return
 
@@ -558,25 +606,76 @@ class ControlNetForForgeOfficial(scripts.Script):
     @torch.no_grad()
     def process(self, p, *args, **kwargs):
         self.current_params = {}
-        enabled_units = self.get_enabled_units(args)
+        # The later steps go on with these: what is filled in here would be lost in new ones.
+        self.enabled_units = enabled_units = self.get_enabled_units(args, p)
+        without_model = [u for u in enabled_units if u.model in (None, 'None') and not global_state.get_preprocessor(u.module).do_not_need_model]
+        for unit in without_model:
+            try:
+                name = recommended.model_for(unit.control_type, unit.module, kind_of_checkpoint(p.sd_model))
+            except NotDownloaded as e:
+                return self.not_wanted(e)
+            except Exception as e:
+                self.left_out(p, unit, e)
+                self.enabled_units = enabled_units = [u for u in enabled_units if u is not unit]
+                continue
+            if name:
+                unit.model = name
+                gr.Info(f'ControlNet uses "{name.rsplit(" [", 1)[0]}" for "{unit.module}".')
         Infotext.write_infotext(enabled_units, p)
         for i, unit in enumerate(enabled_units):
+            if unit.model in (None, 'None') and not global_state.get_preprocessor(unit.module).do_not_need_model:
+                message = f'ControlNet: no control model is selected for "{unit.module}", so this unit was left out.'
+                logger.warning(message)
+                gr.Warning(message)
+                continue
             self.bound_check_params(unit)
             params = ControlNetCachedParameters()
-            self.process_unit_after_click_generate(p, unit, params, *args, **kwargs)
+            try:
+                self.process_unit_after_click_generate(p, unit, params, *args, **kwargs)
+            except NotDownloaded as e:
+                return self.not_wanted(e)
+            except Exception as e:
+                self.left_out(p, unit, e)
+                continue
             self.current_params[i] = params
         return
 
+    @staticmethod
+    def save_detected_map(p, unit, img):
+        folder = shared.opts.data.get("control_net_detectedmap_dir", "") or "detected_maps"
+        folder = os.path.join(p.outpath_samples or "", folder)      # as it is, if it is a full path
+        name = "".join(c if c.isalnum() or c in "+-" else "_" for c in unit.module)
+        images.save_image(Image.fromarray(np.ascontiguousarray(HWC3(img))), folder, name, forced_filename=None, save_to_dirs=False)
+
+    def not_wanted(self, reason):
+        """The run was started for something that needs the file: without it there is nothing to make."""
+        self.current_params = {}
+        shared.state.interrupted = True
+        gr.Warning(str(reason))
+
+    @staticmethod
+    def left_out(p, unit, error):
+        """A unit that fails must not go unnoticed: the picture is made without it."""
+        message = f'ControlNet "{unit.model}" was not used: {error}'
+        errors.report(message, exc_info=True)
+        gr.Warning(message)
+        p.comment(message)
+
     @torch.no_grad()
     def process_before_every_sampling(self, p, *args, **kwargs):
-        for i, unit in enumerate(self.get_enabled_units(args)):
-            self.process_unit_before_every_sampling(p, unit, self.current_params[i], *args, **kwargs)
+        for i, params in list(self.current_params.items()):
+            unit = self.enabled_units[i]
+            try:
+                self.process_unit_before_every_sampling(p, unit, params, *args, **kwargs)
+            except Exception as e:
+                self.left_out(p, unit, e)
+                del self.current_params[i]
         return
 
     @torch.no_grad()
     def postprocess_batch_list(self, p, pp, *args, **kwargs):
-        for i, unit in enumerate(self.get_enabled_units(args)):
-            self.process_unit_after_every_sampling(p, unit, self.current_params[i], pp, *args, **kwargs)
+        for i, params in self.current_params.items():
+            self.process_unit_after_every_sampling(p, self.enabled_units[i], params, pp, *args, **kwargs)
         return
 
     def postprocess(self, p, processed, *args):
@@ -587,31 +686,20 @@ class ControlNetForForgeOfficial(scripts.Script):
 def on_ui_settings():
     section = ('control_net', "ControlNet")
     shared.opts.add_option("control_net_detectedmap_dir", shared.OptionInfo(
-        "detected_maps", "Directory for detected maps auto saving", section=section))
+        "detected_maps", "Folder for those pictures (inside the output folder, unless it is a full path)", section=section))
     shared.opts.add_option("control_net_models_path", shared.OptionInfo(
         "", "Extra path to scan for ControlNet models (e.g. training output directory)", section=section))
-    shared.opts.add_option("control_net_modules_path", shared.OptionInfo(
-        "",
-        "Path to directory containing annotator model directories (requires restart, overrides corresponding command line flag)",
-        section=section))
     shared.opts.add_option("control_net_unit_count", shared.OptionInfo(
         3, "Multi-ControlNet: ControlNet unit number (requires restart)", gr.Slider,
         {"minimum": 1, "maximum": 10, "step": 1}, section=section))
     shared.opts.add_option("control_net_model_cache_size", shared.OptionInfo(
         5, "Model cache size (requires restart)", gr.Slider, {"minimum": 1, "maximum": 10, "step": 1}, section=section))
     shared.opts.add_option("control_net_no_detectmap", shared.OptionInfo(
-        False, "Do not append detectmap to output", gr.Checkbox, {"interactive": True}, section=section))
+        False, "Do not show the control picture next to the results", gr.Checkbox, {"interactive": True}, section=section))
     shared.opts.add_option("control_net_detectmap_autosaving", shared.OptionInfo(
-        False, "Allow detectmap auto saving", gr.Checkbox, {"interactive": True}, section=section))
-    shared.opts.add_option("control_net_allow_script_control", shared.OptionInfo(
-        False, "Allow other script to control this extension", gr.Checkbox, {"interactive": True}, section=section))
+        False, "Save the pictures that preprocessors make", gr.Checkbox, {"interactive": True}, section=section))
     shared.opts.add_option("control_net_sync_field_args", shared.OptionInfo(
         True, "Paste ControlNet parameters in infotext", gr.Checkbox, {"interactive": True}, section=section))
-    shared.opts.add_option("controlnet_show_batch_images_in_ui", shared.OptionInfo(
-        False, "Show batch images in gradio gallery output", gr.Checkbox, {"interactive": True}, section=section))
-    shared.opts.add_option("controlnet_increment_seed_during_batch", shared.OptionInfo(
-        False, "Increment seed after each controlnet batch iteration", gr.Checkbox, {"interactive": True},
-        section=section))
     shared.opts.add_option("controlnet_disable_openpose_edit", shared.OptionInfo(
         False, "Disable openpose edit", gr.Checkbox, {"interactive": True}, section=section))
     shared.opts.add_option("controlnet_disable_photopea_edit", shared.OptionInfo(

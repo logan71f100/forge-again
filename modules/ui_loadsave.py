@@ -322,9 +322,10 @@ class UiLoadsave:
         self.ui_defaults_review = gr.HTML("")
 
     def setup_ui(self):
-        """adds logic to elements created with create_ui; all add_block class must be made before this"""
+        """adds logic to elements created with create_ui; all add_block class must be made before this
 
-        assert not self.finalized_ui
+        Runs once for every page that opens Settings, since each gets its own buttons."""
+
         self.finalized_ui = True
 
         self.ui_defaults_view.click(fn=self.ui_view, inputs=list(self.component_mapping.values()), outputs=[self.ui_defaults_review])

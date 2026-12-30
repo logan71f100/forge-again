@@ -21,10 +21,11 @@ def postprocessing_scripts():
 
     # The postprocessing scripts register when the (lazily-built) Extras tab is
     # created, so this is None if the Settings tab is opened first. Several
-    # Settings options build their dropdown choices from this list; returning
-    # None made the whole Settings tab crash to "common.error". Fall back to an
-    # empty list -- the choices repopulate once Extras has been built.
+    # Settings options build their dropdown choices from this list, so have them
+    # registered now: Settings is built once, and its lists would stay empty.
     sp = getattr(modules.scripts, "scripts_postproc", None)
+    if sp is not None and sp.scripts is None and modules.scripts.postprocessing_scripts_data:
+        sp.initialize_scripts(modules.scripts.postprocessing_scripts_data)
     return getattr(sp, "scripts", None) or []
 
 

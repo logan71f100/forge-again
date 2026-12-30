@@ -42,7 +42,7 @@ def apply_leres(input_image, thr_a, thr_b, boost=False):
             model_path = old_model_path
         elif not os.path.exists(model_path):
             from modules.modelloader import load_file_from_url
-            load_file_from_url(remote_model_path_leres, model_dir=base_model_path)
+            load_file_from_url(remote_model_path_leres, model_dir=base_model_path, about=base_model_path)
 
         if torch.cuda.is_available():
             checkpoint = torch.load(model_path)
@@ -57,11 +57,11 @@ def apply_leres(input_image, thr_a, thr_b, boost=False):
         pix2pixmodel_path = os.path.join(base_model_path, "latest_net_G.pth")
         if not os.path.exists(pix2pixmodel_path):
             from modules.modelloader import load_file_from_url
-            load_file_from_url(remote_model_path_pix2pix, model_dir=base_model_path)
+            load_file_from_url(remote_model_path_pix2pix, model_dir=base_model_path, about=base_model_path)
 
         opt = TestOptions().parse()
-        if not torch.cuda.is_available():
-            opt.gpu_ids = []  # cpu mode
+        if devices.get_device_for("controlnet").type != 'cuda':
+            opt.gpu_ids = []  # also with --always-cpu on a computer that has a graphics card
         pix2pixmodel = Pix2Pix4DepthModel(opt)
         pix2pixmodel.save_dir = base_model_path
         pix2pixmodel.load_networks('latest')

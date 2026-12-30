@@ -40,7 +40,7 @@ export REPLACER_DEF_MASK_BLUR=6 REPLACER_DEF_PADDING=48 REPLACER_DEF_FILL=origin
 
 # ------------------------------------------------------- assistant on/off
 # The assistant is opt-in on Linux. An image built without WITH_ASSISTANT=1 has
-# no llama-server, so force FORGE_NO_LLM to avoid the ~18 GB model download.
+# no llama-server, so force FORGE_NO_LLM to avoid the ~7.5 GB model download.
 if [ ! -x /app/forge-llm/llama-server ]; then
     if [ "${FORGE_NO_LLM:-}" != "1" ] && [ -n "${FORGE_ENABLE_LLM:-}" ]; then
         echo "[entrypoint] FORGE_ENABLE_LLM is set, but this image was built"

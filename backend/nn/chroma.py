@@ -244,7 +244,7 @@ class IntegratedChromaTransformer2DModel(nn.Module):
                 idx += 2  # Advance by 2 vectors
         return block_dict
         
-    def inner_forward(self, img, img_ids, txt, txt_ids, timesteps):
+    def inner_forward(self, img, img_ids, txt, txt_ids, timesteps, control=None):
         if img.ndim != 3 or txt.ndim != 3:
             raise ValueError("Input img and txt tensors must have 3 dimensions.")
         img = self.img_in(img)
@@ -298,7 +298,7 @@ class IntegratedChromaTransformer2DModel(nn.Module):
             cache_key = first_block_cache.begin_call(progress=1.0 - t_key, t_key=t_key)
         img_before = img
         img, txt = self.double_blocks[0](img=img, txt=txt, mod=double_mod(0), pe=pe)
-        use_cache = cache_key is not None and first_block_cache.should_use_cache(cache_key, img - img_before)
+        use_cache = cache_key is not None and first_block_cache.should_use_cache(cache_key, img - img_before, tag=control and control.tag)
         del img_before
         txt_len = txt.shape[1]
 
@@ -311,13 +311,16 @@ class IntegratedChromaTransformer2DModel(nn.Module):
             # dropped their whole contribution on every skipped step.
             hidden_before = torch.cat((txt, img), 1) if cache_key is not None else None
             for i, block in enumerate(self.double_blocks):
-                if i == 0:
-                    continue
-                img, txt = block(img=img, txt=txt, mod=double_mod(i), pe=pe)
+                if i > 0:
+                    img, txt = block(img=img, txt=txt, mod=double_mod(i), pe=pe)
+                if control is not None:
+                    img = control.add(img, "double", i, nb_double_block)
             img = torch.cat((txt, img), 1)
             for i, block in enumerate(self.single_blocks):
                 single_mod = mod_vectors_dict[f"single_blocks.{i}.modulation.lin"]
                 img = block(img, mod=single_mod, pe=pe)
+                if control is not None:
+                    img = control.add(img, "single", i, nb_single_block, start=txt_len)
             if cache_key is not None:
                 first_block_cache.store(cache_key, img - hidden_before)
                 del hidden_before
@@ -345,7 +348,7 @@ class IntegratedChromaTransformer2DModel(nn.Module):
         img_ids = repeat(img_ids, "h w c -> b (h w) c", b=bs)
         txt_ids = torch.zeros((bs, context.shape[1], 3), device=input_device, dtype=input_dtype)
         del input_device, input_dtype
-        out = self.inner_forward(img, img_ids, context, txt_ids, timestep)
+        out = self.inner_forward(img, img_ids, context, txt_ids, timestep, control=kwargs.get("control"))
         del img, img_ids, txt_ids, timestep, context
         out = rearrange(out, "b (h w) (c ph pw) -> b c (h ph) (w pw)", h=h_len, w=w_len, ph=2, pw=2)[:, :, :h, :w]
         del h_len, w_len, bs

@@ -65,6 +65,13 @@ function samCreateDot(sam_image, image, coord, label) {
         circle.style.backgroundColor = isPositive ? "black" : "red";
         circle.title = (isPositive ? "positive" : "negative") + " point label, left click it to cancel.";
         sam_image.appendChild(circle);
+        // left/top stay relative to the picture (submit_sam reads them); the margin
+        // moves the dot to where the picture is inside its box
+        const box = circle.offsetParent?.getBoundingClientRect(), pic = image.getBoundingClientRect();
+        if (box) {
+            circle.style.marginLeft = pic.left - box.left - 5 + "px";
+            circle.style.marginTop = pic.top - box.top - 5 + "px";
+        }
         circle.addEventListener("click", e => {
             e.stopPropagation();
             circle.remove();

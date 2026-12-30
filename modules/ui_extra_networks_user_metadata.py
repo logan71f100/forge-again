@@ -170,10 +170,8 @@ class UserMetadataEditor:
         self.setup_save_handler(self.button_save, self.save_user_metadata, [self.edit_description, self.edit_notes])
 
     def create_ui(self):
-        # extraNetworksEditUserMetadata (extraNetworks.js) fills the name textbox, clicks the
-        # button and moves this box into the popup, all synchronously -- so all three must be
-        # in the DOM. gradio 6 does not mount visible=False components: mount them CSS-hidden
-        # instead, and lift the CSS hide from JS once the values are in (see show_box_js).
+        # extraNetworksEditUserMetadata fills the name textbox, clicks the button and moves
+        # this box into the popup.
         with gr.Box(visible=True, elem_id=self.id_part, elem_classes=["edit-user-metadata", "webui-hidden-mounted"]) as box:
             self.box = box
 

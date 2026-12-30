@@ -27,6 +27,32 @@ def _envchoice(key, default, choices):
     v = _mp().get(key, _os.environ.get(key))
     return v if v in choices else default
 
+def followMode(control, now, isDedicatedPage=False):
+    """Give `control` what now() returns whenever a page opens or the mode is changed.
+    The tab is built once, so without this it keeps the values of the mode Forge was
+    started in. The dedicated page has no mode switch and is left alone."""
+    if isDedicatedPage:
+        return
+    try:
+        from modules_forge import main_entry
+        main_entry.follows_mode(control, now)
+    except (ImportError, AttributeError):
+        pass        # not running in Forge
+
+
+def _followProfile(comp, isDedicatedPage):
+    numbers = dict(steps='STEPS', cfg_scale='CFG', width='WIDTH', height='HEIGHT', box_threshold='BOX_THRESHOLD',
+        mask_expand='MASK_EXPAND', mask_blur='MASK_BLUR', inpaint_padding='PADDING', denoise='DENOISE')
+    keys = {name: 'REPLACER_DEF_' + key for name, key in numbers.items()}
+    keys.update(sampler='REPLACER_DEF_SAMPLER', scheduler='REPLACER_DEF_SCHEDULER', inpainting_fill='REPLACER_DEF_FILL',
+        distilled_cfg_scale='REPLACER_FLUX_GUIDANCE')
+    for name, key in keys.items():
+        def now(key=key):
+            profile = _mp()
+            return gr.update(value=profile[key]) if key in profile else gr.update()
+        followMode(comp[name], now, isDedicatedPage)
+
+
 from modules.ui_components import ToolButton
 from modules.ui_common import refresh_symbol
 from replacer.options import (EXT_NAME_LOWER, doNotShowUnloadButton, getAvoidancePromptExamples,
@@ -440,4 +466,6 @@ def makeAdvancedOptions(comp: AttrDict, isDedicatedPage: bool):
                 if not replacer_extensions.inpaint_difference.Globals:
                     comp.inpaint_diff_tab.visible = False
                     comp.inpaint_diff_tab.render = False
+
+    _followProfile(comp, isDedicatedPage)
 

@@ -1,8 +1,13 @@
 import torch
+from diffusers import DiffusionPipeline
 from backend import operations, memory_management
 from backend.patcher.base import ModelPatcher
 
-from transformers import modeling_utils
+try:
+    # transformers >= 5 moved no_init_weights out of modeling_utils
+    from transformers.initialization import no_init_weights
+except ImportError:  # transformers < 5
+    from transformers.modeling_utils import no_init_weights
 
 
 class DiffusersModelPatcher:
@@ -15,9 +20,18 @@ class DiffusersModelPatcher:
 
         self.dtype = dtype
 
-        with operations.using_forge_operations():
-            with modeling_utils.no_init_weights():
-                self.pipeline = pipeline_class.from_pretrained(*args, **kwargs)
+        if issubclass(pipeline_class, DiffusionPipeline):
+            # it creates its parts empty and fills them by name: our layers have weights it does not know
+            self.pipeline = pipeline_class.from_pretrained(*args, **kwargs)
+        else:
+            with operations.using_forge_operations():
+                with no_init_weights():
+                    self.pipeline = pipeline_class.from_pretrained(*args, **kwargs)
+
+        # a pipeline of the diffusers library is no module itself, but has some
+        model = self.pipeline
+        if not isinstance(model, torch.nn.Module):
+            model = torch.nn.ModuleList([part for part in self.pipeline.components.values() if isinstance(part, torch.nn.Module)])
 
         if hasattr(self.pipeline, 'unet'):
             if hasattr(self.pipeline.unet, 'set_attn_processor'):
@@ -25,15 +39,11 @@ class DiffusersModelPatcher:
                 self.pipeline.unet.set_attn_processor(AttnProcessor2_0())
                 print('Attention optimization applied to DiffusersModelPatcher')
 
-        self.pipeline = self.pipeline.to(device=offload_device)
-
-        if self.dtype == torch.float16:
-            self.pipeline = self.pipeline.half()
-
-        self.pipeline.eval()
+        model.to(device=offload_device, dtype=torch.float16 if self.dtype == torch.float16 else None)
+        model.eval()
 
         self.patcher = ModelPatcher(
-            model=self.pipeline,
+            model=model,
             load_device=load_device,
             offload_device=offload_device)
 

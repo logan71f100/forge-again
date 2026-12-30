@@ -67,7 +67,7 @@ Metal version from the patch in [`forge-llm/patches/`](../forge-llm/patches):
 ```bash
 git clone https://github.com/ggml-org/llama.cpp
 cd llama.cpp
-git checkout 33ca0dcb9d78c7c3a3b543db4c5fc9182abfe519
+git checkout 7b923e60af99239b876f33c192b736623ab573cf
 git apply /path/to/forge-again/forge-llm/patches/0001-sleep-wake-vram-hibernate.patch
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=ON \
       -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
@@ -81,7 +81,7 @@ memory by moving weights and KV cache to host RAM. On unified memory that distin
 largely doesn't exist, so `/sleep` and `/wake` are **untested on Metal** and may not
 help. The assistant should still function; the VRAM-reclaim benefit likely won't apply.
 
-Otherwise, run with the assistant disabled so nothing tries to fetch the ~18 GB model:
+Otherwise, run with the assistant disabled so nothing tries to fetch the ~7.5 GB model:
 
 ```bash
 FORGE_NO_LLM=1 ./start-macos.sh

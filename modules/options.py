@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import gradio as gr
 
 from modules import errors
+from modules.json_file import write_json
 from modules.shared_cmd_options import cmd_opts
 from modules.paths_internal import script_path
 
@@ -144,6 +145,11 @@ class Options:
     def set(self, key, value, is_api=False, run_callbacks=True):
         """sets an option and calls its onchange callback, returning True if the option changed and False otherwise"""
 
+        # The API hands out whole numbers as 80.0, and gets them back like that. PIL
+        # refuses such a quality, so no JPEG could be saved after that.
+        if type(value) is float and value.is_integer() and key in self.data_labels and type(self.data_labels[key].default) is int:
+            value = int(value)
+
         oldval = self.data.get(key, None)
         if oldval == value:
             return False
@@ -182,8 +188,7 @@ class Options:
     def save(self, filename):
         assert not cmd_opts.freeze_settings, "saving settings is disabled"
 
-        with open(filename, "w", encoding="utf8") as file:
-            json.dump(self.data, file, indent=4, ensure_ascii=False)
+        write_json(filename, self.data, indent=4, ensure_ascii=False)
 
     def same_type(self, x, y):
         if x is None or y is None:

@@ -77,6 +77,9 @@ def videoGenerateUI(
 
     *scripts_args,
 ):
+    if replacer_extensions.animatediff.SCRIPT is None:      # before the first frame is made for nothing
+        raise gr.Error("Video needs the AnimateDiff extension, which is not installed. Its last version does not run on this Forge.")
+
     cn_args, soft_inpaint_args = replacer_extensions.prepareScriptsArgs(scripts_args)
 
     animatediff_args = AnimateDiffArgs(

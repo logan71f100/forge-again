@@ -98,6 +98,13 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
         list_available_networks()
         networks_on_disk = [available_networks.get(name, None) if name.lower() in forbidden_network_aliases else available_network_aliases.get(name, None) for name in names]
 
+    # a name with no file must not take the LoRAs that do exist down with it
+    missing_networks[:] = [name for name, found in zip(names, networks_on_disk) if found is None]
+    if missing_networks:
+        print(f'[LORA] not found, skipped: {", ".join(missing_networks)}')
+        kept = [i for i, found in enumerate(networks_on_disk) if found is not None]
+        names, te_multipliers, unet_multipliers, networks_on_disk = ([x[i] for i in kept] for x in (names, te_multipliers, unet_multipliers, networks_on_disk))
+
     for i, (network_on_disk, name) in enumerate(zip(networks_on_disk, names)):
         try:
             net = load_network(name, network_on_disk)
@@ -229,6 +236,7 @@ extra_network_lora = None
 available_networks = {}
 available_network_aliases = {}
 loaded_networks = []
+missing_networks = []
 loaded_bundle_embeddings = {}
 networks_in_memory = {}
 available_network_hash_lookup = {}

@@ -18,6 +18,7 @@ The chat UI itself is injected by javascript/forge_ai_assistant.js.
 
 import os
 import re
+import sys
 import glob
 import json
 import time
@@ -66,6 +67,9 @@ DEFAULT_SERVER_BIN = _default_server_bin()
 # follow FORGE_MODELS_DIR (set by the launchers) so the LLM lives beside the SD models
 DEFAULT_MODELS_DIR = os.path.join(os.environ.get("FORGE_MODELS_DIR", os.path.join(_PROJECT_ROOT, "models")), "llm")
 DEFAULT_API_URL = "http://127.0.0.1:5000"
+DEFAULT_MODEL = "Qwen3.8-9B-Distill/Qwen3.8-9B-Q5_K_M.gguf"
+CLAUDE_MODEL = "claude-sonnet-5-6"
+OLD_CLAUDE_MODEL = "claude-sonnet-4-6"      # the default until it was replaced: a saved copy of it was nobody's choice
 
 _proc = {"popen": None}
 _auto = {"stopped_for_gen": False, "restoring": False}
@@ -124,7 +128,7 @@ def on_ui_settings():
     shared.opts.add_option(
         "forge_ai_model",
         shared.OptionInfo(
-            "Qwen3-VL-30B-A3B-Thinking/Qwen3-VL-30B-A3B-Thinking-UD-Q4_K_XL.gguf",
+            DEFAULT_MODEL,
             "Default GGUF model to load (path relative to models dir; blank = pick in chat panel)",
             section=section,
         ),
@@ -132,7 +136,6 @@ def on_ui_settings():
     shared.opts.add_option(
         "forge_ai_extra_args",
         shared.OptionInfo(
-            # native llama-server flags — no more text-gen translation layer.
             # --parallel 2: exactly one slot for the conversation + one for the
             # judge; 4 idle slots sharing the unified KV caused eviction fights
             # (symptom: prompt processing looping with progress > 1.0)
@@ -156,19 +159,23 @@ def on_ui_settings():
     )
     shared.opts.add_option(
         "forge_ai_max_tokens",
-        shared.OptionInfo(16000, "Max tokens per assistant reply (Thinking models need room for <think>)", section=section),
+        shared.OptionInfo(16000, "Max tokens per assistant reply (a model that thinks first needs room for that)", section=section),
     )
     shared.opts.add_option(
         "forge_ai_temperature",
         shared.OptionInfo(0.7, "LLM temperature", gr.Slider, {"minimum": 0.0, "maximum": 2.0, "step": 0.05}, section=section),
     )
     shared.opts.add_option(
+        "forge_ai_thinking",
+        shared.OptionInfo(True, "Let the local model think before it answers (slower, better with several steps)", section=section),
+    )
+    shared.opts.add_option(
         "forge_ai_provider",
-        shared.OptionInfo("local", "AI provider: 'local' (text-gen) or 'claude' (Anthropic API)", section=section),
+        shared.OptionInfo("local", "AI provider: 'local' (llama-server on this computer), 'claude' (Anthropic API) or 'claude_code'", section=section),
     )
     shared.opts.add_option(
         "forge_ai_claude_model",
-        shared.OptionInfo("claude-sonnet-4-6", "Claude model id (when provider=claude)", section=section),
+        shared.OptionInfo(CLAUDE_MODEL, "Claude model id (when provider=claude)", section=section),
     )
 
 
@@ -199,38 +206,74 @@ def _anthropic_key():
         return ""
 
 
+def _claude_model():
+    model = str(_opt("forge_ai_claude_model", CLAUDE_MODEL)).strip()
+    return CLAUDE_MODEL if model == OLD_CLAUDE_MODEL else model
+
+
+def _call_args(call):
+    """The arguments of a tool call as a dict (they travel as JSON text)."""
+    args = (call.get("function") or {}).get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args or "{}")
+        except ValueError:
+            args = {}
+    return args if isinstance(args, dict) else {}
+
+
 def _to_anthropic(messages):
-    """Convert OpenAI-style messages (as the JS sends) to Anthropic format:
-    pull out the system prompt, turn image_url data-URLs into image blocks."""
-    system = ""
-    out = []
+    """OpenAI-style messages (what the page keeps) as Claude's: the system prompt
+    apart, pictures as image blocks, tool calls and their results as blocks, and
+    one message per speaker in a row."""
+    system, out = [], []
+
+    def add(role, blocks):
+        if not blocks or (not out and role == "assistant"):
+            return
+        if out and out[-1]["role"] == role:
+            out[-1]["content"] += blocks
+        else:
+            out.append({"role": role, "content": blocks})
+
     for m in messages:
-        role = m.get("role")
-        content = m.get("content")
+        role, content = m.get("role"), m.get("content")
         if role == "system":
-            system += (_content_text_full(content) + "\n")
+            system.append(_content_text_full(content))
+            continue
+        if role == "tool":
+            add("user", [{"type": "tool_result", "tool_use_id": m.get("tool_call_id"), "content": _content_text_full(content) or "(done)",
+                          **({"is_error": True} if m.get("is_error") else {})}])
             continue
         blocks = []
-        if isinstance(content, str):
-            blocks.append({"type": "text", "text": content})
-        elif isinstance(content, list):
-            for p in content:
-                if not isinstance(p, dict):
-                    continue
-                if p.get("type") == "text":
-                    blocks.append({"type": "text", "text": p.get("text", "")})
-                elif p.get("type") == "image_url":
-                    url = (p.get("image_url") or {}).get("url", "")
-                    if url.startswith("data:"):
-                        try:
-                            header, b64 = url.split(",", 1)
-                            media = header.split(";")[0].split(":")[1] if ":" in header else "image/jpeg"
-                            blocks.append({"type": "image", "source": {"type": "base64", "media_type": media, "data": b64}})
-                        except Exception:
-                            pass
-        if blocks:
-            out.append({"role": "assistant" if role == "assistant" else "user", "content": blocks})
-    return system.strip(), out
+        for part in [{"type": "text", "text": content}] if isinstance(content, str) else content or []:
+            if part.get("type") == "text" and str(part.get("text") or "").strip():
+                blocks.append({"type": "text", "text": part["text"]})
+            elif part.get("type") == "image_url":
+                head, _, data = str((part.get("image_url") or {}).get("url", "")).partition(",")
+                if head.startswith("data:") and data:
+                    blocks.append({"type": "image", "source": {"type": "base64", "media_type": head[5:].split(";")[0] or "image/jpeg", "data": data}})
+        for call in m.get("tool_calls") or []:
+            blocks.append({"type": "tool_use", "id": call.get("id"), "name": call["function"]["name"], "input": _call_args(call)})
+        add("assistant" if role == "assistant" else "user", blocks)
+    return "\n".join(system).strip(), out
+
+
+def _without_tool_calls(messages, tools):
+    """The same conversation for an operator who only reads and writes text."""
+    out = []
+    for m in messages:
+        m = dict(m)
+        if m.get("role") == "tool":
+            m = {"role": "tool result", "content": _content_text_full(m.get("content"))}
+        for call in m.pop("tool_calls", None) or []:
+            line = json.dumps({"tool": call["function"]["name"], **_call_args(call)}, ensure_ascii=False)
+            m["content"] = (_content_text_full(m.get("content")) + "\n```json\n" + line + "\n```").strip()
+        out.append(m)
+    if tools:
+        lines = [f"- {t['function']['name']} {json.dumps(list(t['function']['parameters']['properties']))}: {t['function']['description']}" for t in tools]
+        out.append({"role": "system", "content": 'Use a tool by writing a fenced json block with one object, for example {"tool":"set","label":"Sampling steps","value":"28"}.\nTools:\n' + "\n".join(lines)})
+    return out
 
 
 def _content_text_full(content):
@@ -248,11 +291,12 @@ def _takeover_active():
     return os.path.exists(os.path.join(BRIDGE_DIR, "takeover_active"))
 
 
-def _bridge_chat(messages, max_tokens):
+def _bridge_chat(messages, max_tokens, tools=None):
     """Route a chat turn to a live Claude Code session via files. The extension
     writes the flattened conversation + image files, then waits for the Claude
     Code operator to write response.json. Lets a human-driven Claude Code agent
     'take over' the assistant with no API key."""
+    messages = _without_tool_calls(messages, tools)
     os.makedirs(BRIDGE_DIR, exist_ok=True)
     if not _takeover_active():
         return {"error": "Claude Code takeover is not active. In your Claude Code session, tell it to take over the Forge session (it starts the bridge loop)."}
@@ -326,38 +370,56 @@ def _bridge_chat(messages, max_tokens):
     return {"error": "Claude Code operator did not respond in 30 min."}
 
 
-def _claude_chat(messages, max_tokens, temperature):
+def _claude_chat(messages, max_tokens, tools=None):
     key = _anthropic_key()
     if not key:
-        return {"error": "no Anthropic API key. Set ANTHROPIC_API_KEY in the environment, or put your key in extensions/forge-ai-assistant/anthropic_key.txt, then switch provider to claude."}
+        return {"error": "no Anthropic API key. Set ANTHROPIC_API_KEY in the environment, or put your key in extensions/forge-ai-assistant/anthropic_key.txt, then switch provider to claude.", "final": True}
     system, conv = _to_anthropic(messages)
+    model = _claude_model()
     body = {
-        "model": str(_opt("forge_ai_claude_model", "claude-sonnet-4-6")),
+        "model": model,
         "max_tokens": int(max_tokens),
-        "temperature": float(temperature),
         "system": system,
         "messages": conv,
+        "cache_control": {"type": "ephemeral"},
     }
+    if tools:
+        body["tools"] = [{"name": t["function"]["name"], "description": t["function"]["description"],
+                          "input_schema": t["function"]["parameters"]} for t in tools]
     headers = {
         "x-api-key": key,
         "anthropic-version": "2023-06-01",
         "content-type": "application/json",
     }
+    # a declined request is answered by the model Anthropic names for that case
+    if re.search(r"(opus|sonnet|fable)-5-\d$", model):
+        body["fallbacks"] = "default"
+        headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
+    r = None
     try:
-        r = requests.post("https://api.anthropic.com/v1/messages", json=body, headers=headers, timeout=340)
+        r = requests.post("https://api.anthropic.com/v1/messages", json=body, headers=headers, timeout=600)
         r.raise_for_status()
         data = r.json()
-        reply = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
-        _log_chat(messages, reply)
-        return {"reply": reply, "finish_reason": data.get("stop_reason")}
     except Exception as e:
         detail = ""
-        try:
-            detail = r.text[:300]
-        except Exception:
-            pass
+        if r is not None:
+            try:
+                detail = r.json()["error"]["message"]
+            except Exception:
+                detail = r.text[:300]
         _log_chat(messages, f"<CLAUDE ERROR: {e} {detail}>")
-        return {"error": f"Claude request failed: {e} {detail}"}
+        # asking again cannot help when the request itself was turned down
+        return {"error": f"Claude request failed: {detail or e}", "final": r is not None and 400 <= r.status_code < 500 and r.status_code not in (408, 409, 429)}
+    blocks = data.get("content") or []
+    reply = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+    stop = data.get("stop_reason")
+    if stop == "refusal":
+        _log_chat(messages, "<CLAUDE DECLINED>")
+        return {"error": "Claude declined this request." + (f" {reply}" if reply else ""), "final": True}
+    calls = [{"id": b["id"], "type": "function", "function": {"name": b["name"], "arguments": json.dumps(b.get("input") or {}, ensure_ascii=False)}}
+             for b in blocks if b.get("type") == "tool_use"] if stop == "tool_use" else []
+    _log_chat(messages, reply, calls)
+    return {"reply": reply, "tool_calls": calls, "finish_reason": "length" if stop == "max_tokens" else stop}
 
 
 # ---------------------------------------------------------------- helpers
@@ -559,6 +621,34 @@ def _find_mmproj(model):
     return None
 
 
+_lora_families = {}   # path -> (mtime, family)
+
+
+def _lora_family(path):
+    """Which models a LoRA file is made for, from the names and sizes of what is
+    in it (its header only; few files say it in words). "" when it is unclear."""
+    try:
+        when = os.path.getmtime(path)
+        known = _lora_families.get(path)
+        if known and known[0] == when:
+            return known[1]
+        family = ""
+        with open(path, "rb") as f:
+            size = int.from_bytes(f.read(8), "little")
+            header = json.loads(f.read(size)) if size < 50_000_000 else {}
+        for key, info in header.items():
+            if "double_blocks" in key or "single_transformer_blocks" in key:
+                family = "Flux/Chroma"
+                break
+            if "attn2" in key and "to_k" in key and key.endswith(("lora_down.weight", "lora_A.weight")):
+                family = {768: "SD 1.5", 1024: "SD 2", 2048: "SDXL"}.get(info["shape"][1], "")
+                break
+        _lora_families[path] = (when, family)
+        return family
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return ""
+
+
 def _start_textgen(model=None):
     # One launch at a time: the panel button, message auto-start, and the
     # server-side restore thread can all fire together — without this lock two
@@ -736,7 +826,9 @@ def _start_textgen_locked(model=None):
     if _api_ready():
         current = _model_name_loaded()
         if current and (not want or _same_model(current, want)):
-            _llm_wake()   # no-op if awake; reclaims VRAM if hibernated
+            if _llm_sleeping():
+                _make_room_for_llm(want)
+                _llm_wake()
             # the hibernate path never respawns, so the park flag must be
             # cleared HERE too — otherwise the restore watchdog loops forever
             _auto["stopped_for_gen"] = False
@@ -858,6 +950,29 @@ def _llm_sleep():
         return False
 
 
+def _llm_needs(model):
+    """About how much of the card the model wants: its files, plus the
+    conversation and working space. Measuring it does not work, see below."""
+    files = [os.path.join(_models_dir(), model), _find_mmproj(model)]
+    return sum(os.path.getsize(f) for f in files if f) + (1500 << 20)
+
+
+def _make_room_for_llm(model):
+    """Move Forge's model off the card if the sleeping one would not fit beside
+    it. Windows does not refuse memory it hasn't got, it swaps (and reports the
+    swapped part as free): looking at one picture then takes 6 s instead of 0.3.
+    Forge puts its model back by itself."""
+    from modules import shared as sh
+    if not bool(_opt("forge_ai_auto_unload", True)) or sh.state.job or sh.state.job_count > 0:
+        return
+    try:
+        import torch
+        if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] < _llm_needs(model):
+            _unload_forge_model()
+    except Exception as e:
+        print(f"[forge-ai] could not make room for the model: {e}")
+
+
 def _llm_wake():
     """Reclaim VRAM after a hibernate (~1.5s). No-op if not sleeping. Any chat
     request also auto-wakes the server; calling this early just hides latency."""
@@ -927,16 +1042,6 @@ def _stop_textgen(mode="soft"):
 
 MEMORY_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ai_memory.json")
 
-# Forge UI snapshot (settings & prompts per tab) — restored by the ↺ button.
-# The test harness copies config.json to a temp file so a run can never touch
-# personal settings, but this lived at a fixed path and was written by every
-# UI-tier run -- which opens img2img, clicks around inside it and generates at
-# 128x128. That is how a tab nobody had configured got into a real session, and
-# from there into a real restore. Honour an override so the harness can isolate
-# it the same way.
-SESSION_FILE = os.environ.get("FORGE_AI_SESSION_FILE") or os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "last_session.json")
-
 # The bot's own state (chat, run log, best/reference images) — autosaved and
 # auto-restored every session until the user clears it with the 🗑 button.
 BOT_STATE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bot_state.json")
@@ -960,463 +1065,6 @@ def _profiles_store(p):
     os.replace(tmp, PROFILES_FILE)
 
 
-UI_CONFIG_FILE = os.path.join(_PROJECT_ROOT, "ui-config.json")
-
-
-def _norm_label(label):
-    """Our capture labels carry decorations ui-config.json does not.
-
-    We prefix a control with its section ("Hires. fix > Denoising strength") and
-    suffix duplicates ("Save mask #2"); ui-config keys end in "<tab>/<label>".
-    Strip both so the two can be compared.
-    """
-    label = re.sub(r"\s*#\d+$", "", label)
-    if " > " in label:
-        label = label.rsplit(" > ", 1)[-1]
-    return label.strip()
-
-
-# Display tab name -> the token ui-config actually uses for it.
-_UI_CONFIG_TAB_ALIAS = {
-    "checkpoint merger": "modelmerger",
-    "png info": "pnginfo",
-    "spaces": "space",
-    "model downloader": "model_downloader",
-}
-
-# Controls set_mode.py writes into ui-config.json whenever the UI mode changes.
-# For these the recorded value is the MODE's, while a fresh page builds the
-# slider's own default, and the two differ (the test harness deliberately seeds
-# that mismatch for the First Block Cache). A user value equal to the mode's
-# recorded default -- chroma at CFG 1, exactly "txt2img/CFG Scale/value" in
-# flux mode -- was therefore pruned as "untouched default" and then came back
-# as neither: not from the fresh build (its own default, e.g. 4), and not from
-# restore, whose entry no longer existed. That is the one loss this subsystem's
-# contract forbids, so mode-owned controls are never pruned. Restoring a value
-# that is already on screen is a no-op; the cost is ~14 entries per tab.
-_MODE_OWNED_TABS = ("txt2img", "img2img")
-_MODE_OWNED_LABELS = {
-    "width", "height", "cfg scale", "distilled cfg scale", "denoising strength",
-    "sampling steps", "sampling method", "schedule type", "upscaler",
-    "masked content", "inpaint area", "mask blur",
-    "only masked padding, pixels",
-    # set_mode.py's FBC_TITLE; its built state and the mode's push deliberately differ
-    "first block cache (faster sampling: sd, sdxl, flux, chroma)",
-}
-
-_ui_config_cache = {"mtime": None, "exact": None, "labels": None, "steps": None,
-                    "plain": None, "plain_steps": None}
-
-
-def _ui_config_index():
-    """(tab, label) -> {default values} for EVERY ui-config key shape.
-
-    The first cut of this only looked at "<tab>/<label>/value" and pruned 29 of
-    403 entries. That is 741 of the file's 1974 keys: script and extension
-    controls are stored as "customscript/<script>.py/<tab>/<label>/value" (1233
-    keys), and some tabs key off their id rather than their display name
-    ("modelmerger", "pnginfo") or a capitalised name ("Replacer"). Indexing on
-    the LAST TWO path segments catches all of them at once.
-    """
-    empty = ({}, {}, {}, {}, {})
-    try:
-        mtime = os.path.getmtime(UI_CONFIG_FILE)
-    except OSError:
-        return empty
-    if _ui_config_cache["mtime"] == mtime:
-        return (_ui_config_cache["exact"], _ui_config_cache["labels"],
-                _ui_config_cache["steps"], _ui_config_cache["plain"],
-                _ui_config_cache["plain_steps"])
-    exact, labels, steps, plain, plain_steps = {}, {}, {}, {}, {}
-    try:
-        with open(UI_CONFIG_FILE, "r", encoding="utf-8") as f:
-            cfg = json.load(f)
-    except Exception:
-        return empty
-    for key, val in (cfg or {}).items():
-        for suffix, sink in (("/value", exact), ("/step", steps)):
-            if not key.endswith(suffix):
-                continue
-            parts = key[: -len(suffix)].split("/")
-            if len(parts) < 2:
-                continue
-            tab, label = parts[-2].strip().lower(), parts[-1].strip()
-            sink.setdefault((tab, label), set()).add(str(val))   # list defaults are unhashable
-            # A PLAIN "<tab>/<label>" key is the tab's own control. Indexing on
-            # the last two segments alone lumps it together with every script
-            # that happens to reuse the name -- img2img's Width (1024) with
-            # Ultimate SD Upscale's tile Width (64), Sampling steps 25 with 20,
-            # Mask blur 4 with 8 -- and "every recorded default must agree" then
-            # kept all of them forever. That single collision was most of what
-            # survived pruning in a tab nobody had touched.
-            if len(parts) == 2:
-                (plain if sink is exact else plain_steps).setdefault(
-                    (tab, label), set()).add(str(val))
-            if sink is exact:
-                labels.setdefault(tab, set()).add(label)
-    _ui_config_cache.update({"mtime": mtime, "exact": exact, "labels": labels,
-                             "steps": steps, "plain": plain,
-                             "plain_steps": plain_steps})
-    return exact, labels, steps, plain, plain_steps
-
-
-def _match_key(exact, labels, tabs, label):
-    """The (tab, label) ui-config records this captured control under, or None."""
-    base = _norm_label(label)
-    for tab in tabs:
-        for cand in (label, base):
-            if (tab, cand) in exact:
-                return (tab, cand)
-    # Some captured labels append the control's description ("Schedule bias
-    # Shifts when preservation of original content occurs..."); match the
-    # longest recorded label our label starts with.
-    for tab in tabs:
-        best = None
-        for recorded in labels.get(tab, ()):
-            if len(recorded) >= 5 and base.startswith(recorded):
-                if best is None or len(recorded) > len(best):
-                    best = recorded
-        if best is not None:
-            return (tab, best)
-    return None
-
-
-def _as_number(val):
-    try:
-        return float(str(val).strip())
-    except (TypeError, ValueError):
-        return None
-
-
-def _is_default_value(val, known, step):
-    """Is this captured value the recorded default?
-
-    Compared NUMERICALLY, which is the whole point. The browser hands us what
-    the DOM holds -- "1", "7", "0" -- while ui-config holds what python built
-    the control with -- 1.0, 7.0, 0.0. String equality said those differed, so
-    every untouched slider in the lazily-built img2img tab survived pruning:
-    160 of the 216 entries a "pruned" session still carried were ControlNet,
-    FreeU, PAG and LatentModifier sliders sitting at exactly their default.
-
-    A slider also QUANTIZES to its step, so what the DOM reports is not always
-    what python passed -- Auto SAM's crop_overlap_ratio is built as
-    0.3413333333333333 and reads back 0.34. Half a step of tolerance closes
-    that gap without letting a real neighbouring position through.
-
-    Requires agreement from EVERY recorded default under this (tab, label). Two
-    scripts in one tab can share a short label with different defaults, and
-    when they disagree we cannot tell which control we are looking at -- so we
-    keep the entry rather than guess.
-    """
-    if not known:
-        return False
-    num = _as_number(val)
-    tol = 0.0
-    if step:
-        widest = max((_as_number(s) or 0.0) for s in step)
-        tol = abs(widest) / 2.0
-    for recorded in known:
-        if str(recorded) == str(val):
-            continue
-        # "nothing selected" is written two ways: a multiselect records [] and
-        # reads back as an empty string (Styles).
-        if str(recorded).strip() in ("", "[]") and str(val).strip() in ("", "[]"):
-            continue
-        if isinstance(recorded, bool) or str(recorded).lower() in ("true", "false"):
-            if str(recorded).lower() == str(val).strip().lower():
-                continue
-            return False
-        rnum = _as_number(recorded)
-        if num is None or rnum is None:
-            return False
-        if abs(rnum - num) > tol + 1e-9:
-            return False
-    return True
-
-
-def _shape(val):
-    s = str(val).strip().lower()
-    if s in ("true", "false"):
-        return "bool"
-    return "num" if _as_number(s) is not None else "text"
-
-
-def _shapes_agree(val, known):
-    """Does the record we matched even describe a control of this type?
-
-    Labels are matched by text, so collisions happen: the "Hires. fix"
-    InputAccordion toggle (false) lands on a "Hires. fix" DROPDOWN recorded as
-    "Follow txt2img", and the PNG-info checkboxes land on the prompt/seed fields
-    they are named after. A bool against a string is not a value that differs
-    from its default -- it is the wrong record, and pretending otherwise kept
-    those entries in the session forever. Treat it as no record at all and let
-    the self-evidently-unset checks below decide.
-    """
-    return any(_shape(r) == _shape(val) for r in (known or ()))
-
-
-def _is_unidentifiable(label):
-    """A capture label that does not name any control.
-
-    A double-ended slider with no <label> of its own -- ControlNet's timestep
-    ranges -- is captured as a bare "(start)" / "(end)", and an unlabelled block
-    can arrive as "#2" or "Dropdown". Nothing can be done with these. ui-config
-    has no such key, so pruning can never judge them and always keeps them; that
-    is what kept an img2img tab in the session after everything real had been
-    removed from it. RESTORE is worse than useless: it matches the first control
-    carrying the same decoration, which in a tab holding three ControlNet units
-    is a coin toss into the wrong unit.
-
-    A section prefix rescues the label ("ControlNet Unit 1 > (start)" does name
-    something), so only bare decorations are dropped.
-    """
-    if " > " in label:
-        return False
-    base = re.sub(r"\s*#\d+$", "", label).strip()
-    return base in ("", "(start)", "(end)", "Dropdown")
-
-
-def _is_first_choice(label, val):
-    """DISABLED -- kept only so old callers do not break. See below.
-
-    The idea was that an unlabelled radio captured under its first option's text
-    ("Balanced" = "Balanced") is sitting on its build default, so the entry can
-    go. That assumption is false whenever a control's recorded default is NOT
-    its first option, and img2img has exactly such a control:
-
-        img2img/Inpaint area/value = 'Only masked'      <- default
-        first option, and so the capture label            = 'Whole picture'
-
-    Choosing "Whole picture" is therefore a REAL change that this rule deleted,
-    and restore then left the page on 'Only masked'. That is a silently lost
-    setting, which is the one failure this whole subsystem exists to prevent --
-    and it cost a user their inpaint area after a restore. The entries it used
-    to remove were harmless noise: restoring a radio to the option it is already
-    on is a no-op. Noise is recoverable; a lost setting is not.
-    """
-    return False
-
-
-def _unused_is_first_choice(label, val):
-    """An unlabeled radio still sitting on its first option.
-
-    Gradio 6 gives a radio GROUP no title element of its own, so the capture
-    falls back to the text of the first option: ControlNet's control mode is
-    captured as "Balanced" = "Balanced", img2img's resize mode as "Just resize"
-    = "Just resize", the top bar's "Queue" = "Queue". Label equal to value means
-    the control is on the option its label was taken from -- the first, and the
-    build default for every one of these that Forge creates. Some 45 entries per
-    session, none of which restore anything.
-
-    When the value has moved off that first option ("fill" = "original") we keep
-    it: without a ui-config record there is no way to tell a user's choice from
-    a build default, and the cost of being wrong is a lost setting.
-    """
-    return bool(label) and _norm_label(label) == str(val).strip()
-
-
-def _is_untouched_value(val):
-    """True when a value is self-evidently the un-set state of its control.
-
-    Blank text, an unchecked box, and a numeric zero. The first two cannot be
-    anything but unset. Zero is a judgement call, taken deliberately: this path
-    runs ONLY for controls ui-config has no record of, and in practice those are
-    the integrated extras -- ControlNet's Start Timestep, LatentModifier's
-    Rescale Cfg Phi, DynamicThresholding's Cfg Scale Min, Auto SAM's
-    min_mask_region_area -- where zero IS the off position. Anything ui-config
-    does record is compared against its real default above and never reaches
-    here, so the only exposure is a control with an unrecorded non-zero default
-    that the user deliberately set to 0; it would come back as its own default.
-    """
-    if val is None:
-        return True
-    s = str(val).strip()
-    if s == "" or s.lower() == "false":
-        return True
-    try:
-        return float(s) == 0.0
-    except (TypeError, ValueError):
-        return False
-
-
-def _prune_default_values(snapshots):
-    """Drop entries the user has not changed.
-
-    A session used to carry a copy of the whole page -- 400+ entries, nearly all
-    defaults -- which made restore a bulk rewrite and dragged lazily-built tabs
-    open for values nobody had touched. ui-config.json is the authoritative
-    answer to "what does a fresh page show" (it is what create_ui applies at
-    build time), and consulting it HERE, at save time, avoids what defeated two
-    browser-side attempts: gradio builds tabs lazily, so a baseline taken in the
-    page races the mount and can record the user's own edit as the default.
-
-    Conservative by construction: an entry goes only when its default is known
-    and equal, or when it is self-evidently unset (blank text / unchecked box).
-    Everything else is kept, so the worst case is a file that is still too big
-    -- never a setting that silently disappears.
-    """
-    exact, labels, steps, plain, plain_steps = _ui_config_index()
-    if not exact:
-        return snapshots
-
-    out = {}
-    for tab, snap in (snapshots or {}).items():
-        if not isinstance(snap, dict) or tab.startswith("__"):
-            # quicksettings has no ui-config counterpart -- keep it whole, minus
-            # the first-choice radios described below ("Queue" = "Queue").
-            out[tab] = ({k: v for k, v in snap.items() if not _is_first_choice(k, v)}
-                        if isinstance(snap, dict) else snap)
-            continue
-        tab_token = _UI_CONFIG_TAB_ALIAS.get(tab.lower(), tab.lower())
-        kept = {}
-        for label, val in snap.items():
-            if label.startswith("__"):
-                kept[label] = val
-                continue
-            if _is_unidentifiable(label):
-                continue
-            # ForgeCanvas transport binds are not settings. These hidden
-            # textareas carry whole images between the canvas and the server,
-            # and their contents point at one particular upload. Restoring a
-            # stale "forge-file:" marker is not a no-op: it is not a loadable
-            # URL, so the canvas uploads an EMPTY frame instead, which
-            # images.flatten() turns into solid img2img_background_color. The
-            # model then gets a blank white init image and returns white
-            # outside the mask and black inside it.
-            if (label.lower().split(" #")[0] in ("foreground", "background")
-                    or str(val).startswith("forge-file:")):
-                continue
-            # An empty value is not a choice, it is a control that has not been
-            # populated: a dropdown whose options load asynchronously reads as
-            # "" until they arrive, which is how "ControlNet Unit 0 > Model",
-            # "SAM Model", "Script" and eight more got into the session for a
-            # tab nobody had configured. Restoring "" into a dropdown does
-            # nothing useful, and a control genuinely sitting at an empty
-            # default would be dropped by the comparison below anyway.
-            if str(val).strip() == "":
-                continue
-            # Mode-owned controls are never judged from ui-config defaults
-            # (see _MODE_OWNED_LABELS). The prefixed capture of the same
-            # control ("Hires. fix > Denoising strength") is covered too,
-            # because set_mode rewrites that ui-config key as well.
-            if (tab_token in _MODE_OWNED_TABS
-                    and _norm_label(label).lower() in _MODE_OWNED_LABELS):
-                kept[label] = val
-                continue
-            # a section prefix ("Replacer > ...") is often a tab of its own
-            tabs = [tab_token]
-            if " > " in label:
-                tabs.append(label.split(" > ")[0].strip().lower())
-            hit = _match_key(exact, labels, tabs, label)
-            known = exact.get(hit) if hit is not None else None
-            step_set = steps.get(hit)
-            # A BARE label means the tab's own control, so the plain
-            # "<tab>/<label>" key wins outright. Falling back to the union of
-            # every script that reuses the name is what kept Width (1024 vs
-            # Ultimate SD Upscale's tile 64), Sampling steps, Sampling method,
-            # Mask blur and Schedule type in an untouched img2img tab: the
-            # "all recorded defaults must agree" rule can never be satisfied
-            # when two different controls share a short name.
-            if hit is not None and " > " not in label and hit in plain:
-                known = plain[hit]
-                step_set = plain_steps.get(hit, step_set)
-            if known:
-                if _is_default_value(val, known, step_set):
-                    continue         # recorded default, and we are sitting on it
-                if _shapes_agree(val, known):
-                    kept[label] = val
-                    continue         # genuinely different from its default
-                # otherwise the label matched a different control entirely —
-                # fall through and judge the value on its own
-            if _is_first_choice(label, val):
-                continue             # unlabeled radio, still on its first option
-            if _is_untouched_value(val):
-                continue             # no record, but unmistakably unset
-            kept[label] = val
-        # A tab whose only survivors are bookkeeping ("__subtab") holds nothing
-        # the user changed. Keeping it made restore VISIT that tab -- which in
-        # gradio 6 means BUILDING it -- so a restore opened Extras, PNG Info and
-        # every extension tab that had merely been glanced at once.
-        if any(not k.startswith("__") for k in kept):
-            out[tab] = kept
-    return out
-
-
-def _session_save(state):
-    # Keep one generation of backup, rotated on EVERY save: .prev is always the
-    # state as it was immediately before this write, so a bad save is one file
-    # away from being undone.
-    try:
-        if os.path.exists(SESSION_FILE):
-            with open(SESSION_FILE, "r", encoding="utf-8") as f:
-                old = json.load(f)
-            old_tabs = old.get("uiSnapshots") or {}
-            new_tabs = state.get("uiSnapshots") or {}
-            # Rotating only on downgrade-shaped saves was not enough: because the
-            # merge below lets one touched tab overwrite that same tab, a page
-            # carrying defaults (a reload that landed on mode defaults, an
-            # automated check) replaces real values while looking perfectly
-            # normal, and nothing was preserved.
-            with open(SESSION_FILE + ".prev", "w", encoding="utf-8") as f:
-                json.dump(old, f)
-            # MERGE per tab rather than replace. The page can only ever capture
-            # the tab that is mounted, so a save legitimately carries a SUBSET
-            # of what the user has configured; writing it verbatim quietly threw
-            # away every other tab. Incoming values win; anything the payload
-            # does not mention is carried forward. (Stale labels are harmless --
-            # restore matches by label and skips what it cannot find.)
-            merged = dict(old_tabs)
-            for tab, snap in new_tabs.items():
-                merged[tab] = {**(old_tabs.get(tab) or {}), **(snap or {})}
-            state = dict(state)
-            state["uiSnapshots"] = merged
-            # The edited-tab list accumulates the same way, and for the same
-            # reason: one save carries only what this page knows about.
-            state["uiEditedTabs"] = sorted(set(old.get("uiEditedTabs") or [])
-                                           | set(state.get("uiEditedTabs") or []))
-    except Exception:
-        pass
-    try:
-        if state.get("uiSnapshots"):
-            state = dict(state)
-            snaps = _prune_default_values(state["uiSnapshots"])
-            # Second gate, independent of the value comparison: a tab nobody
-            # ever typed in does not belong in the session. Value pruning alone
-            # cannot clear a tab like Checkpoint Merger, whose model dropdowns
-            # legitimately read back the loaded checkpoint and whose defaults
-            # ui-config never recorded -- so merely OPENING that tab once left
-            # it in the session, and every restore afterwards re-opened (and in
-            # gradio 6, rebuilt) it. An edit is a trusted input event inside the
-            # tab, or the assistant applying a value there; the list persists in
-            # the file, so it survives restarts and multi-client saves. The
-            # active tab is always kept: it is where the user is.
-            # ABSENT means "this client is too old to know" -> do not filter.
-            # EMPTY means "nothing has been edited yet" -> filter everything but
-            # the active tab. Conflating the two made the reset button useless: it
-            # left the list empty, which switched the gate off, so the very next
-            # capture wrote back the mounted-but-untouched img2img tab it had
-            # just removed.
-            edited_raw = state.get("uiEditedTabs")
-            if edited_raw is not None:
-                edited = set(edited_raw)
-                keep_too = {state.get("uiActiveTab")}
-                snaps = {t: v for t, v in snaps.items()
-                         if t.startswith("__") or t in edited or t in keep_too}
-                state["uiEditedTabs"] = sorted(e for e in edited if e in snaps)
-            state["uiSnapshots"] = snaps
-    except Exception:
-        pass                       # pruning is an optimisation, never a gate
-    tmp = SESSION_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f)
-    os.replace(tmp, SESSION_FILE)   # atomic — a crash mid-write can't corrupt the file
-
-
-def _session_load():
-    if not os.path.exists(SESSION_FILE):
-        return None
-    with open(SESSION_FILE, "r", encoding="utf-8") as f:
-        return json.load(f)
 CHAT_LOG_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "chat_log.jsonl")
 GUIDANCE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live_guidance.txt")
 _memory_lock = threading.Lock()
@@ -1446,7 +1094,7 @@ def _content_text(content):
     return ""
 
 
-def _log_chat(messages, reply):
+def _log_chat(messages, reply, calls=None):
     """Append the exchange to a reviewable transcript (no images)."""
     try:
         last_user = ""
@@ -1459,6 +1107,7 @@ def _log_chat(messages, reply):
                 "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "user": last_user[:2000],
                 "reply": str(reply)[:4000],
+                **({"tools": [{"name": c["function"]["name"], **_call_args(c)} for c in calls]} if calls else {}),
             }, ensure_ascii=False) + "\n")
     except Exception:
         pass
@@ -1645,12 +1294,12 @@ def on_app_started(demo, app):
         if prov == "claude":
             return {
                 "provider": "claude",
-                "claude_model": str(_opt("forge_ai_claude_model", "claude-sonnet-4-6")),
+                "claude_model": _claude_model(),
                 "claude_ready": bool(_anthropic_key()),
                 # claude runs in the cloud — no local model / no VRAM juggle needed
                 "textgen_proc": False,
                 "textgen_api_ready": True,
-                "model_loaded": "claude:" + str(_opt("forge_ai_claude_model", "claude-sonnet-4-6")),
+                "model_loaded": "claude:" + _claude_model(),
                 "stopped_for_gen": False,
                 "auto_restore": False,
                 "vram": _vram(),
@@ -1753,60 +1402,12 @@ def on_app_started(demo, app):
         _write_guidance(str(payload.get("guidance", "")))
         return {"ok": True}
 
-    @app.post("/forge-ai/session/save")
-    def session_save(payload: dict = Body(...)):
-        try:
-            # defense in depth: a page whose capture produced nothing (stale tab from
-            # an old build, mid-load unload) must never clobber a real snapshot
-            if not payload.get("uiSnapshots"):
-                existing = _session_load()
-                if existing and existing.get("uiSnapshots"):
-                    return {"ok": True, "skipped": "empty snapshot ignored"}
-            _session_save(payload)
-            return {"ok": True}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
-    @app.post("/forge-ai/session/clear")
-    def session_clear():
-        """Throw the saved session away.
-
-        Editing the file by hand does not work while a page is open, and that
-        is not a quirk -- it is the design. The client seeds uiSnapshots once at
-        boot and never re-syncs, and _session_save MERGES per tab, so a stale
-        page puts back anything removed on the next autosave. Reloading does not
-        help either: the beforeunload beacon writes the stale copy out as the
-        page goes away, before the fresh one can seed. The only reset that holds
-        is one that clears BOTH sides, which is what the button calling this
-        does -- the client empties its own copy before asking.
-        """
-        try:
-            for p in (SESSION_FILE, SESSION_FILE + ".prev"):
-                if os.path.exists(p):
-                    os.remove(p)
-            return {"ok": True}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
     @app.get("/forge-ai/profiles")
     def profiles_list():
         try:
             return {"profiles": sorted(_profiles_load().keys())}
         except Exception as e:
             return {"profiles": [], "error": str(e)}
-
-    @app.post("/forge-ai/profiles/save")
-    def profiles_save(payload: dict = Body(...)):
-        name = str(payload.get("name", "")).strip()
-        if not name:
-            return {"ok": False, "error": "empty name"}
-        try:
-            p = _profiles_load()
-            p[name] = payload.get("state") or {}
-            _profiles_store(p)
-            return {"ok": True, "profiles": sorted(p.keys())}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
 
     @app.post("/forge-ai/profiles/delete")
     def profiles_delete(payload: dict = Body(...)):
@@ -1861,27 +1462,6 @@ def on_app_started(demo, app):
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    @app.get("/forge-ai/session/info")
-    def session_info():
-        # lightweight existence/timestamp check — used for the startup hint
-        try:
-            state = _session_load()
-            if state is None:
-                return {"exists": False}
-            return {"exists": True, "ts": state.get("ts"), "tabs": len(state.get("uiSnapshots", {}))}
-        except Exception as e:
-            return {"exists": False, "error": str(e)}
-
-    @app.get("/forge-ai/session/latest")
-    def session_latest():
-        try:
-            state = _session_load()
-            if state is None:
-                return {"exists": False}
-            return {"exists": True, "state": state}
-        except Exception as e:
-            return {"exists": False, "error": str(e)}
-
     @app.get("/forge-ai/memory")
     def memory():
         return {"notes": _load_memory()}
@@ -1894,26 +1474,49 @@ def on_app_started(demo, app):
         count = _add_memory(note, payload.get("checkpoint"), payload.get("tab"))
         return {"ok": True, "count": count}
 
+    @app.get("/forge-ai/loras")
+    def loras(search: str = ""):
+        """The LoRA files, with what their own notes say about using them."""
+        networks = sys.modules.get("networks")
+        words, found = search.lower().split(), []
+        for name, item in sorted((getattr(networks, "available_networks", None) or {}).items(), key=lambda x: x[0].lower()):
+            note = {}
+            try:
+                with open(os.path.splitext(item.filename)[0] + ".json", encoding="utf-8") as f:
+                    note = json.load(f)
+            except (OSError, ValueError):
+                pass
+            note = note if isinstance(note, dict) else {}
+            row = {"name": name, "folder": os.path.basename(os.path.dirname(item.filename)), "for": _lora_family(item.filename) or str(note.get("sd version") or ""),
+                   "trigger": str(note.get("activation text") or "")[:160], "weight": note.get("preferred weight") or None}
+            if all(w in " ".join(str(v) for v in row.values()).lower() for w in words):
+                found.append({k: v for k, v in row.items() if v})
+        return {"total": len(found), "loras": found[:60]}
+
     @app.post("/forge-ai/chat")
     def chat(payload: dict = Body(...)):
+        messages, tools = payload.get("messages", []), payload.get("tools") or None
         max_tokens = int(payload.get("max_tokens", _opt("forge_ai_max_tokens", 800)))
         temperature = float(payload.get("temperature", _opt("forge_ai_temperature", 0.7)))
 
         # route to a live Claude Code session (file bridge) — no API key
         if _provider() == "claude_code":
-            return _bridge_chat(payload.get("messages", []), max_tokens)
+            return _bridge_chat(messages, max_tokens, tools)
         # route to Claude (cloud API) when selected
         if _provider() == "claude":
-            return _claude_chat(payload.get("messages", []), max_tokens, temperature)
+            return _claude_chat(messages, max_tokens, tools)
 
         if not _api_ready():
             return {"error": "llama-server is not running. Start the LLM first."}
         if not _model_name_loaded():
             return {"error": "llama-server is up but no model is loaded. Wait for the auto-restore or press Start."}
         body = {
-            "messages": payload.get("messages", []),
+            "messages": messages,
             "max_tokens": max_tokens,
             "temperature": temperature,
+            # what Qwen recommends for its models; harmless for others
+            "top_p": 0.95, "top_k": 20, "min_p": 0,
+            "chat_template_kwargs": {"enable_thinking": bool(payload.get("think", _opt("forge_ai_thinking", True)))},
             # keep the longest shared prefix (system prompt + encoded images) in
             # the KV cache across turns — critical for skipping image re-encodes
             "cache_prompt": True,
@@ -1923,25 +1526,31 @@ def on_app_started(demo, app):
             # cached images and forcing a full ~70s re-read (seen in server.log).
             "id_slot": 1 if payload.get("judge") else 0,
         }
+        if tools:
+            body.update(tools=tools, tool_choice="auto", parallel_tool_calls=True)
         # a freshly (re)loaded model can 5xx for a few seconds while warming up;
         # retry a couple of times before surfacing the error
         last_err = None
         for attempt in range(3):
             try:
                 r = requests.post(_api_base() + "/v1/chat/completions", json=body, timeout=890)
+                if 400 <= r.status_code < 500:
+                    detail = r.text[:400]
+                    _log_chat(messages, f"<ERROR: {r.status_code} {detail}>")
+                    return {"error": f"the model turned the request down: {detail}", "too_long": "exceed" in detail and "context" in detail, "final": True}
                 if r.status_code >= 500:
-                    last_err = f"{r.status_code} from llama-server"
+                    last_err = f"{r.status_code} from llama-server: {r.text[:300]}"
                     time.sleep(4)
                     continue
-                r.raise_for_status()
-                data = r.json()
-                reply = data["choices"][0]["message"]["content"]
-                _log_chat(body["messages"], reply)
-                return {"reply": reply, "finish_reason": data["choices"][0].get("finish_reason")}
+                choice = r.json()["choices"][0]
+                message = choice["message"]
+                reply, calls = message.get("content") or "", message.get("tool_calls") or []
+                _log_chat(messages, reply, calls)
+                return {"reply": reply, "reasoning": message.get("reasoning_content") or "", "tool_calls": calls, "finish_reason": choice.get("finish_reason")}
             except Exception as e:
                 last_err = str(e)
                 time.sleep(4)
-        _log_chat(body["messages"], f"<ERROR: {last_err}>")
+        _log_chat(messages, f"<ERROR: {last_err}>")
         return {"error": f"chat request failed after retries: {last_err}"}
 
 

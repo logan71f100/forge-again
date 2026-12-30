@@ -56,7 +56,7 @@ class DepthAnythingV2Detector:
         self.model.to(self.device)
         h, w = image.shape[:2]
 
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB) / 255.0
+        image = image / 255.0      # it is RGB already
         image = transform({"image": image})["image"]
         image = torch.from_numpy(image).unsqueeze(0).to(self.device)
         @torch.no_grad()

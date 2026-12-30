@@ -7,8 +7,6 @@ import warnings
 from contextlib import ExitStack
 
 import gradio as gr
-import gradio.utils
-from gradio.components.image_editor import Brush
 from PIL import Image, PngImagePlugin  # noqa: F401
 from modules.call_queue import wrap_gradio_gpu_call, wrap_queued_call, wrap_gradio_call, wrap_gradio_call_no_job # noqa: F401
 
@@ -25,7 +23,7 @@ import modules.infotext_utils as parameters_copypaste
 import modules.shared as shared
 from modules import prompt_parser
 from modules.infotext_utils import image_from_url_text, PasteField
-from modules_forge.forge_canvas.canvas import ForgeCanvas, canvas_head
+from modules_forge.forge_canvas.canvas import ForgeCanvas
 from modules_forge import main_entry, forge_space
 import modules.processing_scripts.comments as comments
 
@@ -43,11 +41,6 @@ mimetypes.add_type('application/javascript', '.mjs')
 # Likewise, add explicit content-type header for certain missing image types
 mimetypes.add_type('image/webp', '.webp')
 mimetypes.add_type('image/avif', '.avif')
-
-if not cmd_opts.share and not cmd_opts.listen:
-    # fix gradio phoning home
-    gradio.utils.version_check = lambda: None
-    gradio.utils.get_local_ip_address = lambda: '127.0.0.1'
 
 if cmd_opts.ngrok is not None:
     import modules.ngrok as ngrok
@@ -67,7 +60,7 @@ sample_img2img = "assets/stable-samples/img2img/sketch-mountains-input.jpg"
 sample_img2img = sample_img2img if os.path.exists(sample_img2img) else None
 
 # Using constants for these since the variation selector isn't visible.
-# Important that they exactly match script.js for tooltip to work.
+# Important that they exactly match hints.js for tooltip to work.
 random_symbol = '\U0001f3b2\ufe0f'  # 🎲️
 reuse_symbol = '\u267b\ufe0f'  # ♻️
 paste_symbol = '\u2199\ufe0f'  # ↙
@@ -310,7 +303,7 @@ def create_ui():
     scripts.scripts_current = scripts.scripts_txt2img
     scripts.scripts_txt2img.initialize_scripts(is_img2img=False)
 
-    with gr.Blocks(analytics_enabled=False, head=canvas_head) as txt2img_interface:
+    with gr.Blocks(analytics_enabled=False) as txt2img_interface:
         toprow = ui_toprow.Toprow(is_img2img=False, is_compact=shared.opts.compact_prompt_box)
 
         dummy_component = gr.Textbox(visible=False)
@@ -394,6 +387,8 @@ def create_ui():
                                     def refresh_model_and_modules():
                                         modules_list = get_additional_modules()
                                         return gr.update(choices=["Use same checkpoint"] + modules.sd_models.checkpoint_tiles(use_short=True)), gr.update(choices=modules_list)
+
+                                    main_entry.follows_mode(hr_checkpoint_name, lambda: gr.update(choices=["Use same checkpoint"] + modules.sd_models.checkpoint_tiles(use_short=True), value="Use same checkpoint"))
 
                                     hr_additional_modules = gr.Dropdown(label='Hires VAE / Text Encoder', elem_id="hr_vae_te", choices=modules_list, value=["Use same choices"], multiselect=True, scale=3)
 
@@ -989,7 +984,7 @@ def create_ui():
         # Restore the eager post-img2img state (matches the scripts.scripts_current = None below).
         scripts.scripts_current = None
 
-    with gr.Blocks(analytics_enabled=False, head=canvas_head) as img2img_interface:
+    with gr.Blocks(analytics_enabled=False) as img2img_interface:
         # LAZY IMG2IMG: only the build-once gate lives eagerly. The gr.render fires exactly once on
         # the first False->True gate transition (flipped by the img2img TabItem.select handler in
         # the Tabs loop below) and constructs the whole body via _build_img2img_body().
@@ -997,29 +992,29 @@ def create_ui():
 
         @gr.render(triggers=[img2img_built_gate.change])
         def _render_img2img_body():
-            with gradio_extensions.force_interactive_components():
-                # NB: Context.root_block is None inside a gr.render (the same
-                # trap ForgeCanvas hit); get_blocks_context() is the
-                # render-aware handle and exposes the component registry.
-                from gradio.context import get_blocks_context as _gbc
-                _cfg = _gbc()
-                _before = set(_cfg.blocks.keys()) if _cfg is not None else set()
-                _build_img2img_body()
-                # LAZY TAB DEFAULTS: this body is built long after create_ui()
-                # ran add_block()/setup_ui(), so ui-config.json defaults never
-                # reached any of these controls ("Inpaint area" etc. were
-                # silently ignored). Apply them to whatever was just created.
-                try:
-                    if _cfg is not None:
-                        _new = [c for cid, c in _cfg.blocks.items() if cid not in _before]
-                        n = loadsave.apply_saved_to_components(_new, "img2img")
-                        print(f"[ui-config] applied saved defaults to {n} lazily-built img2img control(s)")
-                except Exception as _e:
-                    print(f"[ui-config] could not apply lazy img2img defaults: {_e}")
+            # NB: Context.root_block is None inside a gr.render (the same
+            # trap ForgeCanvas hit); get_blocks_context() is the
+            # render-aware handle and exposes the component registry.
+            from gradio.context import get_blocks_context as _gbc
+            _cfg = _gbc()
+            _before = set(_cfg.blocks.keys()) if _cfg is not None else set()
+            _build_img2img_body()
+            # LAZY TAB DEFAULTS: this body is built long after create_ui()
+            # ran add_block()/setup_ui(), so ui-config.json defaults never
+            # reached any of these controls ("Inpaint area" etc. were
+            # silently ignored). Apply them to whatever was just created.
+            try:
+                if _cfg is not None:
+                    _new = [c for cid, c in _cfg.blocks.items() if cid not in _before]
+                    n = loadsave.apply_saved_to_components(_new, "img2img")
+                    print(f"[ui-config] applied saved defaults to {n} lazily-built img2img control(s)")
+            except Exception as _e:
+                print(f"[ui-config] could not apply lazy img2img defaults: {_e}")
+            main_entry.follow_mode_in_img2img()
 
     img2img_interface.img2img_built_gate = img2img_built_gate
 
-    with gr.Blocks(analytics_enabled=False, head=canvas_head) as space_interface:
+    with gr.Blocks(analytics_enabled=False) as space_interface:
         forge_space.main_entry()
 
     scripts.scripts_current = None
@@ -1033,12 +1028,7 @@ def create_ui():
 
         @gr.render(triggers=[extras_built_gate.change])
         def _render_extras_body():
-            # force_interactive_components: like img2img, this body is built inside a
-            # gr.render, so gradio infers EVERY control as non-interactive (disabled)
-            # unless we override the inference. Without this the Extras upscaler
-            # dropdowns, resize/visibility sliders and radios all render disabled.
-            with gradio_extensions.force_interactive_components():
-                ui_postprocessing.create_ui()
+            ui_postprocessing.create_ui()
             # Wire paste buttons now that the Extras body exists. This covers BOTH directions:
             # incoming "Send to extras" buttons (from txt2img/img2img/PNG Info, skipped at page
             # load because paste_fields["extras"] did not exist yet) and the Extras output
@@ -1055,38 +1045,35 @@ def create_ui():
 
         @gr.render(triggers=[pnginfo_built_gate.change])
         def _render_pnginfo_body():
-          # force_interactive_components: lazily-built body, else gradio renders its
-          # controls disabled (see the img2img/extras bodies for the full rationale).
-          with gradio_extensions.force_interactive_components():
-            with ResizeHandleRow(equal_height=False):
-                with gr.Column(variant='panel'):
-                    image = gr.Image(elem_id="pnginfo_image", label="Source", source="upload", interactive=True, type="pil", height="50vh", image_mode="RGBA")
+          with ResizeHandleRow(equal_height=False):
+              with gr.Column(variant='panel'):
+                  image = gr.Image(elem_id="pnginfo_image", label="Source", source="upload", interactive=True, type="pil", height="50vh", image_mode="RGBA")
 
-                with gr.Column(variant='panel'):
-                    html = gr.HTML()
-                    generation_info = gr.Textbox(visible=False, elem_id="pnginfo_generation_info")
-                    html2 = gr.HTML()
-                    with gr.Row():
-                        buttons = parameters_copypaste.create_buttons(["txt2img", "img2img", "inpaint", "extras"])
+              with gr.Column(variant='panel'):
+                  html = gr.HTML()
+                  generation_info = gr.Textbox(visible=False, elem_id="pnginfo_generation_info")
+                  html2 = gr.HTML()
+                  with gr.Row():
+                      buttons = parameters_copypaste.create_buttons(["txt2img", "img2img", "inpaint", "extras"])
 
-                    # PNG Info is the SOURCE side of these bindings (its image/generation_info feed
-                    # txt2img/img2img/inpaint/extras). Register them; the connect call below wires
-                    # them to whichever destinations are already built. A destination that is itself
-                    # lazy and not yet built is skipped and gets wired when it builds (its own
-                    # connect_paste_params_buttons() call scans all registered bindings incl. these).
-                    for tabname, button in buttons.items():
-                        parameters_copypaste.register_paste_params_button(parameters_copypaste.ParamBinding(
-                            paste_button=button, tabname=tabname, source_text_component=generation_info, source_image_component=image,
-                        ))
+                  # PNG Info is the SOURCE side of these bindings (its image/generation_info feed
+                  # txt2img/img2img/inpaint/extras). Register them; the connect call below wires
+                  # them to whichever destinations are already built. A destination that is itself
+                  # lazy and not yet built is skipped and gets wired when it builds (its own
+                  # connect_paste_params_buttons() call scans all registered bindings incl. these).
+                  for tabname, button in buttons.items():
+                      parameters_copypaste.register_paste_params_button(parameters_copypaste.ParamBinding(
+                          paste_button=button, tabname=tabname, source_text_component=generation_info, source_image_component=image,
+                      ))
 
-            image.change(
-                fn=wrap_gradio_call_no_job(modules.extras.run_pnginfo),
-                inputs=[image],
-                outputs=[html, generation_info, html2],
-            )
+          image.change(
+              fn=wrap_gradio_call_no_job(modules.extras.run_pnginfo),
+              inputs=[image],
+              outputs=[html, generation_info, html2],
+          )
 
-            # Idempotent: wires PNG Info's four Send-to buttons to their already-built destinations.
-            parameters_copypaste.connect_paste_params_buttons()
+          # Idempotent: wires PNG Info's four Send-to buttons to their already-built destinations.
+          parameters_copypaste.connect_paste_params_buttons()
 
     pnginfo_interface.pnginfo_built_gate = pnginfo_built_gate
 
@@ -1118,10 +1105,7 @@ def create_ui():
 
         @gr.render(triggers=[extensions_built_gate.change])
         def _render_extensions_body():
-            # force_interactive_components: lazily-built body -> gradio would render
-            # its controls disabled without the interactive-inference override.
-            with gradio_extensions.force_interactive_components():
-                ui_extensions.create_ui()
+            ui_extensions.create_ui()
 
     extensions_interface.extensions_built_gate = extensions_built_gate
     interfaces += [(extensions_interface, "Extensions", "extensions")]
@@ -1130,13 +1114,10 @@ def create_ui():
     for _interface, label, _ifid in interfaces:
         shared.tab_names.append(label)
 
-    with gr.Blocks(theme=shared.gradio_theme, analytics_enabled=False, title="Stable Diffusion", head=canvas_head) as demo:
+    with gr.Blocks(analytics_enabled=False, title="Stable Diffusion") as demo:
         quicksettings_row = settings.add_quicksettings()
 
-        # #settings_json must be in the DOM at all times: ui.js reads it to populate
-        # window.opts (progress bar, live previews, hints, ...). gradio 6 only mounts the
-        # active tab's content, so it cannot live inside the Settings tab -- render it here
-        # at the always-mounted top level (CSS-hidden via .webui-hidden-mounted).
+        # The settings as JSON, outside the tabs: the page takes window.opts from it.
         settings.text_settings.render()
 
         parameters_copypaste.connect_paste_params_buttons()
@@ -1184,10 +1165,6 @@ def create_ui():
             # This drives the gr.render() in ui_settings that constructs the heavy Settings body.
             # loadsave.setup_ui() (the "Defaults" tab wiring) is now performed inside that deferred
             # build, so it is intentionally no longer called eagerly here.
-            # NOTE: all these gate flips must stay QUEUED (no queue=False): gradio 6 routes
-            # unqueued events over bare /run/predict, whose responses cannot carry the
-            # render_config that delivers the gr.render() tab body -- the tab would select
-            # but stay empty forever.
             if settings_tabitem is not None:
                 settings_tabitem.select(fn=lambda: True, outputs=[settings.settings_built_gate], show_progress=False)
 
@@ -1216,28 +1193,21 @@ def create_ui():
             if img2img_tabitem is not None:
                 img2img_tabitem.select(fn=lambda: True, outputs=[img2img_interface.img2img_built_gate])
 
-        # gradio 6 REMOUNTS a container when it receives a visibility update, which
-        # resets its children to their build-time props — e.g. Clip skip (hidden
-        # per-mode after build) reappeared on every tab switch. Only emit an update
-        # when the desired visibility actually changes.
-        # Tracked per browser session (gr.State), not in a create_ui-local: a shared
-        # flag desynced across sessions/reloads -- after a reload the row is visible
-        # again while the flag still said hidden, so the next click on such a tab
-        # "changed nothing" and the bar stayed put.
+        # Per page, and only sent when it changes.
         _qs_row_visible = gr.State(True)
 
         def tab_changed(current, evt: gr.SelectData):
             no_quick_setting = getattr(shared.opts, "tabs_without_quick_settings_bar", [])
             want = evt.value not in no_quick_setting
-            if want == current:
-                return gr.update(), current
-            return gr.update(visible=want), want
+            # A mode change or another page may have changed settings since the Settings tab was
+            # last open. The page puts them in the controls that were not edited (F.setOptions).
+            now = shared.opts.dumpjson() if evt.value == "Settings" else gr.update()
+            return gr.update() if want == current else gr.update(visible=want), want, now
 
-        tabs.select(tab_changed, inputs=[_qs_row_visible], outputs=[quicksettings_row, _qs_row_visible], show_progress=False, queue=False)
+        tabs.select(tab_changed, inputs=[_qs_row_visible], outputs=[quicksettings_row, _qs_row_visible, settings.text_settings], show_progress=False, queue=False)
 
         if os.path.exists(os.path.join(script_path, "notification.mp3")) and shared.opts.notification_audio:
-            # notification.js plays this element; gradio 6 does not mount visible=False
-            # components, so mount it CSS-hidden (display:none does not block play()).
+            # The page plays this when a generation ends.
             gr.Audio(interactive=False, value=os.path.join(script_path, "notification.mp3"), elem_id="audio_notification", visible=True, elem_classes=['webui-hidden-mounted'])
 
         footer = shared.html("footer.html")
@@ -1283,10 +1253,6 @@ python: <span title="{sys.version}">{python_version}</span>
 torch: {getattr(torch, '__long_version__',torch.__version__)}
 &#x2000;•&#x2000;
 xformers: {xformers_version}
-&#x2000;•&#x2000;
-gradio: {gr.__version__}
-&#x2000;•&#x2000;
-checkpoint: <a id="sd_checkpoint_hash">N/A</a>
 """
 
 
@@ -1308,11 +1274,8 @@ def setup_ui_api(app):
 
     app.add_api_route("/internal/recent-runs", recent_runs, methods=["GET"])
 
-    # boot_id lets the front-end watchdog tell a connection blip apart from a
-    # server RESTART: a stale page's gradio session is dead against a new
-    # process (progress events freeze mid-run, submits misbehave), and the only
-    # sane recovery is a reload -- connectionWatchdog.js does that when this
-    # value changes.
+    # boot_id lets the page tell a connection blip apart from a server RESTART,
+    # after which it has to load itself again.
     import uuid
     boot_id = uuid.uuid4().hex
 
@@ -1334,43 +1297,6 @@ def setup_ui_api(app):
         }
 
     app.add_api_route("/internal/ping", _ping, methods=["GET"])
-
-    # Client-side connection forensics land here (connectionWatchdog.js ships
-    # its [fa-stream] ring buffer): queue-stream lifecycle, decoded queue
-    # events, gallery image-load failures. Appends to client-debug.log in the
-    # webui root (gitignored via *.log) so stuck-generation reports can be
-    # diagnosed server-side without asking the user for their browser console.
-    from fastapi import Body
-
-    def _write_client_log(lines):
-        path = os.path.join(script_path, "client-debug.log")
-        try:
-            if os.path.exists(path) and os.path.getsize(path) > 2_000_000:
-                os.replace(path, path + ".1")   # single rotation, keeps last ~2MB too
-            with open(path, "a", encoding="utf-8") as f:
-                stamp = datetime.datetime.now().strftime("%H:%M:%S")
-                for ln in lines[:200]:
-                    f.write(f"[{stamp} recv] {str(ln)[:2000]}\n")
-        except OSError:
-            pass
-
-    async def _client_log(payload: dict = Body(...)):
-        # async + executor: as a sync def this ran on the shared anyio
-        # threadpool and did os.path.getsize + append (+ a periodic 2MB
-        # os.replace) INSIDE the request, competing with progress polling and
-        # the API for the same worker pool. Forensics must never cost latency.
-        # Gate the WRITE as well as the send: a page left open from before the
-        # setting was turned off would otherwise keep appending to the file.
-        if not getattr(shared.opts, 'forge_client_forensics', False):
-            return {"ok": True, "skipped": "forensics disabled"}
-        lines = payload.get("lines") or []
-        if not isinstance(lines, list):
-            return {"ok": False}
-        import asyncio
-        asyncio.get_running_loop().run_in_executor(None, _write_client_log, lines)
-        return {"ok": True}
-
-    app.add_api_route("/internal/client-log", _client_log, methods=["POST"])
 
     app.add_api_route("/internal/profile-startup", lambda: timer.startup_record, methods=["GET"])
 

@@ -29,6 +29,8 @@ class CFGZeroStarForForge(scripts.Script):
 
     sorting_priority = 14
 
+    only_for = "flow"
+
     def title(self):
         return "CFG-Zero* (guidance rescale for flow models)"
 

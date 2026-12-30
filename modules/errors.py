@@ -105,11 +105,9 @@ def check_versions():
     from modules import shared
 
     import torch
-    import gradio
 
     expected_torch_version = "2.3.1"
     expected_xformers_version = "0.0.27"
-    expected_gradio_version = "4.40.0"
 
     if version.parse(torch.__version__) < version.parse(expected_torch_version):
         print_error_explanation(f"""
@@ -133,18 +131,4 @@ To reinstall the desired version, run with commandline flag --reinstall-xformers
 
 Use --skip-version-check commandline argument to disable this check.
             """.strip())
-
-    if gradio.__version__ != expected_gradio_version:
-        print_error_explanation(f"""
-You are running gradio {gradio.__version__}.
-The program is designed to work with gradio {expected_gradio_version}.
-Using a different version of gradio is extremely likely to break the program.
-
-Reasons why you have the mismatched gradio version can be:
-  - you use --skip-install flag.
-  - you use webui.py to start the program instead of launch.py.
-  - an extension installs the incompatible gradio version.
-
-Use --skip-version-check commandline argument to disable this check.
-        """.strip())
 

@@ -10,6 +10,7 @@ import math
 from backend import memory_management, attention, utils
 from backend.misc.image_resize import adaptive_resize
 from backend.patcher.clipvision import clip_preprocess
+from modules_forge.face_analysis import face_analysis, find_faces
 from modules_forge.shared import controlnet_dir, models_path
 
 from torch import nn
@@ -21,7 +22,6 @@ from lib_ipadapter.resampler import PerceiverAttention, FeedForward, Resampler
 
 GLOBAL_MODELS_DIR = os.path.join(models_path, "ipadapter")
 MODELS_DIR = GLOBAL_MODELS_DIR
-INSIGHTFACE_DIR = os.path.join(models_path, "insightface")
 
 
 class FacePerceiverResampler(torch.nn.Module):
@@ -362,7 +362,10 @@ class IPAdapter(nn.Module):
 
     def get_image_embeds_instantid(self, prompt_image_emb):
         c = self.image_proj_model(prompt_image_emb)
-        uc = self.image_proj_model(torch.zeros_like(prompt_image_emb))
+        # A little noise where the original has zeros: InstantID burns the colours, this takes some of it away
+        # (from ComfyUI_InstantID). Always the same noise, so a seed keeps giving the same picture.
+        noise = torch.rand(prompt_image_emb.shape, generator=torch.Generator().manual_seed(0)) * 0.35
+        uc = self.image_proj_model(noise.to(prompt_image_emb))
         return c, uc
 
 
@@ -562,34 +565,11 @@ class InsightFaceLoader:
     CATEGORY = "ipadapter"
 
     def load_insight_face(self, name="buffalo_l", provider="CPU"):
-        try:
-            from insightface.app import FaceAnalysis
-        except ImportError as e:
-            raise Exception(e)
-
-        if name == 'antelopev2':
-            from modules.modelloader import load_file_from_url
-            model_root = os.path.join(INSIGHTFACE_DIR, 'models', "antelopev2")
-            if not model_root:
-                os.makedirs(model_root, exist_ok=True)
-            for local_file, url in (
-                    ("1k3d68.onnx", "https://huggingface.co/DIAMONIK7777/antelopev2/resolve/main/1k3d68.onnx"),
-                    ("2d106det.onnx", "https://huggingface.co/DIAMONIK7777/antelopev2/resolve/main/2d106det.onnx"),
-                    ("genderage.onnx", "https://huggingface.co/DIAMONIK7777/antelopev2/resolve/main/genderage.onnx"),
-                    ("glintr100.onnx", "https://huggingface.co/DIAMONIK7777/antelopev2/resolve/main/glintr100.onnx"),
-                    ("scrfd_10g_bnkps.onnx",
-                     "https://huggingface.co/DIAMONIK7777/antelopev2/resolve/main/scrfd_10g_bnkps.onnx"),
-            ):
-                local_path = os.path.join(model_root, local_file)
-                if not os.path.exists(local_path):
-                    load_file_from_url(url, model_dir=model_root)
+        model = face_analysis(name)
 
         from insightface.utils import face_align
         global insightface_face_align
         insightface_face_align = face_align
-
-        model = FaceAnalysis(name=name, root=INSIGHTFACE_DIR, providers=[provider + 'ExecutionProvider', ])
-        model.prepare(ctx_id=0, det_size=(640, 640))
 
         return (model,)
 
@@ -625,44 +605,24 @@ class IPAdapterApply:
             clip_embed_zeroed = embeds[1].cpu()
         else:
             if self.is_instant_id:
-                insightface.det_model.input_size = (640, 640)  # reset the detection size
                 face_img = tensorToNP(image)
                 face_embed = []
 
                 for i in range(face_img.shape[0]):
-                    for size in [(size, size) for size in range(640, 128, -64)]:
-                        insightface.det_model.input_size = size  # TODO: hacky but seems to be working
-                        face = insightface.get(face_img[i])
-                        if face:
-                            face_embed.append(torch.from_numpy(face[0].embedding).unsqueeze(0))
-
-                            if 640 not in size:
-                                print(f"\033[33mINFO: InsightFace detection resolution lowered to {size}.\033[0m")
-                            break
-                    else:
-                        raise Exception('InsightFace: No face detected.')
+                    face = find_faces(insightface, face_img[i])[0]
+                    face_embed.append(torch.from_numpy(face.embedding).unsqueeze(0))
 
                 face_embed = torch.stack(face_embed, dim=0)
                 clip_embed = face_embed
             elif self.is_faceid:
-                insightface.det_model.input_size = (640, 640)  # reset the detection size
                 face_img = tensorToNP(image)
                 face_embed = []
                 face_clipvision = []
 
                 for i in range(face_img.shape[0]):
-                    for size in [(size, size) for size in range(640, 128, -64)]:
-                        insightface.det_model.input_size = size  # TODO: hacky but seems to be working
-                        face = insightface.get(face_img[i])
-                        if face:
-                            face_embed.append(torch.from_numpy(face[0].normed_embedding).unsqueeze(0))
-                            face_clipvision.append(NPToTensor(insightface_face_align.norm_crop(face_img[i], landmark=face[0].kps, image_size=224)))
-
-                            if 640 not in size:
-                                print(f"\033[33mINFO: InsightFace detection resolution lowered to {size}.\033[0m")
-                            break
-                    else:
-                        raise Exception('InsightFace: No face detected.')
+                    face = find_faces(insightface, face_img[i])[0]
+                    face_embed.append(torch.from_numpy(face.normed_embedding).unsqueeze(0))
+                    face_clipvision.append(NPToTensor(insightface_face_align.norm_crop(face_img[i], landmark=face.kps, image_size=224)))
 
                 face_embed = torch.stack(face_embed, dim=0)
                 image = torch.stack(face_clipvision, dim=0)

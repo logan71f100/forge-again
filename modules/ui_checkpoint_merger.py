@@ -4,6 +4,7 @@ import gradio as gr
 from modules import sd_models, sd_vae, errors, extras, call_queue
 from modules.ui_components import FormRow
 from modules.ui_common import create_refresh_button
+from modules_forge import main_entry
 
 
 def update_interp_description(value):
@@ -43,15 +44,10 @@ class UiCheckpointMerger:
 
             @gr.render(triggers=[self.modelmerger_built_gate.change])
             def _render_modelmerger_body():
-                # force_interactive_components: this body builds inside a gr.render, so
-                # gradio infers every control as non-interactive (disabled) -- the model
-                # dropdowns, multiplier slider and interpolation radio all came up dead
-                # without this override.
-                from modules import gradio_extensions
-                with gradio_extensions.force_interactive_components():
-                    self._build_body()
+                self._build_body()
                 if self._setup_args is not None:
                     self._wire_events(**self._setup_args)
+                main_entry.wire_followers()
 
         self.blocks = modelmerger_interface
 
@@ -102,6 +98,13 @@ class UiCheckpointMerger:
 
                         self.tertiary_model_name = gr.Dropdown(sd_models.checkpoint_tiles(), elem_id="modelmerger_tertiary_model_name", label="Tertiary model (C)")
                         create_refresh_button(self.tertiary_model_name, sd_models.list_models, lambda: {"choices": sd_models.checkpoint_tiles()}, "refresh_checkpoint_C")
+
+                    def models_now():
+                        names = sd_models.checkpoint_tiles()
+                        return gr.update(choices=names, value=names[0] if names else None)
+
+                    for name in (self.primary_model_name, self.secondary_model_name, self.tertiary_model_name):
+                        main_entry.follows_mode(name, models_now)
 
                     self.custom_name = gr.Textbox(label="Custom Name (Optional)", elem_id="modelmerger_custom_name")
                     self.interp_amount = gr.Slider(minimum=0.0, maximum=1.0, step=0.05, label='Multiplier (M) - set to 0 to get model A', value=0.3, elem_id="modelmerger_interp_amount")

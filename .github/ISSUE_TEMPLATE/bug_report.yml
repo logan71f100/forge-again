@@ -5,8 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for filing a report. Almost every gradio-6 issue fixed in this fork
-        was found from a **screenshot + a console traceback**, so please include both
+        Thanks for filing a report. Most issues fixed in this fork
+        were found from a **screenshot + a console traceback**, so please include both
         when they apply — it's by far the fastest path to a fix.
   - type: checkboxes
     attributes:

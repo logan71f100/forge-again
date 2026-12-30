@@ -10,6 +10,7 @@ from gradio.context import Context
 from threading import Thread
 from huggingface_hub import snapshot_download
 from backend import memory_management
+from modules import errors
 
 
 spaces = []
@@ -85,6 +86,7 @@ class ForgeSpace:
         self.repo_type = repo_type
         self.revision = revision
         self.is_running = False
+        self.failed = False
         self.gradio_metas = None
 
         self.allow_patterns = allow_patterns
@@ -168,63 +170,76 @@ class ForgeSpace:
 
     def run(self):
         self.is_running = True
+        self.failed = False
         Thread(target=self.gradio_worker).start()
-        while self.gradio_metas is None:
+        while self.gradio_metas is None and not self.failed:
             time.sleep(0.1)
+        if self.failed:
+            raise gr.Error(f"{self.title} could not be started. The reason is in the console.")
         return self.refresh_gradio()
 
     def gradio_worker(self):
-        import spaces
-        spaces.unload_module()
-        original_cwd = os.getcwd()
-        os.chdir(self.hf_path)
-
-        unsafe_module_prefixes = ['models', 'annotator']
-        modules_backup = {}
-
-        for module_name in list(sys.modules.keys()):
-            if any(module_name.startswith(prefix + '.') or module_name == prefix for prefix in unsafe_module_prefixes):
-                modules_backup[module_name] = sys.modules[module_name]
-                del sys.modules[module_name]
-
-        memory_management.unload_all_models()
-        sys.path.insert(0, self.hf_path)
-        sys.path.insert(0, self.root_path)
-        file_path = os.path.join(self.root_path, 'forge_app.py')
-        module_name = 'forge_space_' + str(uuid.uuid4()).replace('-', '_')
-        spec = importlib.util.spec_from_file_location(module_name, file_path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        demo = getattr(module, 'demo')
-
-        from modules import initialize_util
-        from modules.shared import cmd_opts
-
-        server_name = initialize_util.gradio_server_name()
-        port = find_free_port(server_name=server_name, start_port=cmd_opts.port)
-
-        self.gradio_metas = demo.launch(
-            inbrowser=True,
-            prevent_thread_lock=True,
-            server_name=server_name,
-            server_port=port
-        )
-
-        sys.modules.update(modules_backup)
-
-        if 'models' in sys.modules:
-            del sys.modules['models']
-
-        sys.path.remove(self.hf_path)
-        sys.path.remove(self.root_path)
-        os.chdir(original_cwd)
+        try:
+            demo = self.start()
+        except Exception:
+            errors.report(f"Error starting the Space {self.title}", exc_info=True)
+            self.is_running = False
+            self.failed = True
+            return
 
         while self.is_running:
             time.sleep(0.1)
 
         demo.close()
         self.gradio_metas = None
-        return
+
+    def start(self):
+        import spaces
+        spaces.unload_module()
+
+        unsafe_module_prefixes = ['models', 'annotator']
+        modules_backup = {}
+        own_paths = [self.root_path, self.hf_path]
+        original_cwd = os.getcwd()
+
+        try:
+            os.chdir(self.hf_path)
+
+            for module_name in list(sys.modules.keys()):
+                if any(module_name.startswith(prefix + '.') or module_name == prefix for prefix in unsafe_module_prefixes):
+                    modules_backup[module_name] = sys.modules[module_name]
+                    del sys.modules[module_name]
+
+            memory_management.unload_all_models()
+            sys.path[:0] = own_paths
+            file_path = os.path.join(self.root_path, 'forge_app.py')
+            module_name = 'forge_space_' + str(uuid.uuid4()).replace('-', '_')
+            spec = importlib.util.spec_from_file_location(module_name, file_path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            demo = getattr(module, 'demo')
+
+            from modules import initialize_util
+            from modules.shared import cmd_opts
+
+            server_name = initialize_util.gradio_server_name()
+            port = find_free_port(server_name=server_name, start_port=cmd_opts.port)
+
+            self.gradio_metas = demo.launch(
+                inbrowser=True,
+                prevent_thread_lock=True,
+                server_name=server_name,
+                server_port=port
+            )
+            return demo
+        finally:
+            # Also when it failed: the rest of Forge counts on all of these.
+            sys.modules.update(modules_backup)
+            sys.modules.pop('models', None)
+            for path in own_paths:
+                if path in sys.path:
+                    sys.path.remove(path)
+            os.chdir(original_cwd)
 
 
 def main_entry():

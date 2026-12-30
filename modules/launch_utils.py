@@ -370,54 +370,6 @@ def requirements_met(requirements_file):
     return True
 
 
-def prepare_node():
-    """Ensure a portable Node runtime exists for gradio 6 server-side rendering.
-
-    SSR (the big page-load speedup in gradio 6) shells out to a Node process.
-    Rather than require a system-wide/admin Node install, we bootstrap a portable
-    Node into ./node on first run — exactly like the venv holds python deps.
-    SSR is OPT-IN (SD_WEBUI_SSR=1) because it's a net negative for localhost —
-    only useful for LAN/remote access. So we only fetch Node when it's requested.
-    Skipped if Node is already present or on non-Windows (system node on PATH).
-    Failure is non-fatal: SSR stays off and the UI uses client-side render.
-    """
-    if os.getenv("SD_WEBUI_SSR") != "1":
-        return
-    node_dir = os.path.join(script_path, "node")
-    node_exe = os.path.join(node_dir, "node.exe" if os.name == "nt" else os.path.join("bin", "node"))
-    if os.path.isfile(node_exe):
-        return
-    if os.name != "nt":
-        # on linux/mac a system node on PATH is the norm; don't fetch a windows zip
-        return
-    try:
-        import json as _json
-        import zipfile
-        import requests
-
-        print("Bootstrapping portable Node for gradio SSR (first run only)...")
-        idx = requests.get("https://nodejs.org/dist/index.json", timeout=30).json()
-        ver = next(r["version"] for r in idx if r["lts"])
-        url = f"https://nodejs.org/dist/{ver}/node-{ver}-win-x64.zip"
-        zip_path = os.path.join(script_path, "node_dl.zip")
-        with requests.get(url, stream=True, timeout=600) as r:
-            r.raise_for_status()
-            with open(zip_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=1 << 20):
-                    f.write(chunk)
-        tmp = os.path.join(script_path, "node_tmp")
-        with zipfile.ZipFile(zip_path) as z:
-            z.extractall(tmp)
-        inner = os.path.join(tmp, f"node-{ver}-win-x64")
-        os.rename(inner, node_dir)
-        os.rmdir(tmp)
-        os.remove(zip_path)
-        print(f"Portable Node {ver} installed to ./node")
-    except Exception as e:
-        print(f"[node] portable Node bootstrap failed ({e}); SSR will be disabled, "
-              f"UI falls back to client-side render. Set SD_WEBUI_NO_SSR=1 to silence.")
-
-
 def is_rocm_requested():
     """True when this launch should use the AMD ROCm torch build.
 
@@ -494,7 +446,6 @@ def prepare_environment():
 
     startup_timer.record("checks")
 
-    prepare_node()
     startup_timer.record("prepare node (SSR)")
 
     commit = commit_hash()

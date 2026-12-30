@@ -3,7 +3,6 @@ import pkg_resources
 import sys
 import os
 import shutil
-import platform
 from pathlib import Path
 from typing import Tuple, Optional
 
@@ -82,42 +81,6 @@ def try_install_from_wheel(pkg_name: str, wheel_url: str, version: Optional[str]
         print(f"Warning: Failed to install {pkg_name}. Some processors will not work.")
 
 
-def try_install_insight_face():
-    """Attempt to install insightface library. The library is necessary to use ip-adapter faceid.
-    Note: Building insightface library from source requires compiling C++ code, which should be avoided
-    in principle. Here the solution is to download a precompiled wheel."""
-    if get_installed_version("insightface") is not None:
-        return
-
-    default_win_wheel = "https://github.com/Gourieff/Assets/raw/main/Insightface/insightface-0.7.3-cp310-cp310-win_amd64.whl"
-    wheel_url = os.environ.get("INSIGHTFACE_WHEEL", default_win_wheel)
-
-    system = platform.system().lower()
-    architecture = platform.machine().lower()
-    python_version = sys.version_info
-    if wheel_url != default_win_wheel or (
-        system == "windows"
-        and "amd64" in architecture
-        and python_version.major == 3
-        and python_version.minor == 10
-    ):
-        try:
-            launch.run_pip(
-                f"install {wheel_url}",
-                "forge_legacy_preprocessor requirement: insightface",
-            )
-        except Exception as e:
-            print(e)
-            print(
-                "Legacy Preprocessor init warning: Unable to install insightface automatically. "
-            )
-    else:
-        print(
-            "Legacy Preprocessor init warning: Unable to install insightface automatically. "
-            "Please try run `pip install insightface` manually."
-        )
-
-
 def try_remove_legacy_submodule():
     """Try remove annotators/hand_refiner_portable submodule dir."""
     submodule = repo_root / "annotator" / "hand_refiner_portable"
@@ -132,7 +95,6 @@ def try_remove_legacy_submodule():
 
 
 install_requirements(main_req_file)
-try_install_insight_face()
 try_install_from_wheel(
     "handrefinerportable",
     wheel_url=os.environ.get(

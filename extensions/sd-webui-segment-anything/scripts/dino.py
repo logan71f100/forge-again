@@ -7,6 +7,7 @@ from collections import OrderedDict
 
 from modules import scripts, shared
 from modules import devices
+from modules.util import load_file_from_url
 import local_groundingdino
 
 
@@ -117,8 +118,8 @@ def load_dino_model(dino_checkpoint, dino_install_success):
             from local_groundingdino.util.utils import clean_state_dict
         args = SLConfig.fromfile(dino_model_info[dino_checkpoint]["config"])
         dino = build_model(args)
-        checkpoint = torch.hub.load_state_dict_from_url(
-            dino_model_info[dino_checkpoint]["url"], dino_model_dir)
+        checkpoint = torch.load(load_file_from_url(
+            dino_model_info[dino_checkpoint]["url"], model_dir=dino_model_dir), weights_only=False)
         dino.load_state_dict(clean_state_dict(
             checkpoint['model']), strict=False)
         dino.to(device=devices.device)

@@ -8,8 +8,6 @@ import os
 import torch
 import inspect
 import functools
-import gradio.oauth
-import gradio.routes
 import contextlib
 
 from backend import memory_management
@@ -31,8 +29,6 @@ def patched_init(self, scope, receive=None, send=None):
 
 
 Request.__init__ = patched_init
-gradio.oauth.attach_oauth = lambda x: None
-gradio.routes.attach_oauth = lambda x: None
 
 ALWAYS_SWAP = False
 

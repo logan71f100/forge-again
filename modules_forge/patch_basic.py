@@ -1,27 +1,9 @@
 import torch
 import os
-import time
-import httpx
-import warnings
-import gradio.networking
 import safetensors.torch
 
 from pathlib import Path
 from tqdm import tqdm
-
-
-def gradio_url_ok_fix(url: str) -> bool:
-    try:
-        for _ in range(5):
-            with warnings.catch_warnings():
-                warnings.filterwarnings("ignore")
-                r = httpx.head(url, timeout=999, verify=False)
-            if r.status_code in (200, 401, 302):
-                return True
-            time.sleep(0.500)
-    except (ConnectionError, httpx.ConnectError):
-        return False
-    return False
 
 
 def build_loaded(module, loader_name):
@@ -93,14 +75,12 @@ def patch_all_basics():
 
     from huggingface_hub.file_download import _download_to_tmp_and_move as original_download_to_tmp_and_move
 
-    def patched_download_to_tmp_and_move(incomplete_path, destination_path, url_to_download, proxies, headers, expected_size, filename, force_download):
-        incomplete_path = long_path_prefix(incomplete_path)
-        destination_path = long_path_prefix(destination_path)
-        return original_download_to_tmp_and_move(incomplete_path, destination_path, url_to_download, proxies, headers, expected_size, filename, force_download)
+    # Only the two paths matter here; the other arguments differ between versions of the library.
+    def patched_download_to_tmp_and_move(incomplete_path, destination_path, *args, **kwargs):
+        return original_download_to_tmp_and_move(long_path_prefix(incomplete_path), long_path_prefix(destination_path), *args, **kwargs)
 
     file_download._download_to_tmp_and_move = patched_download_to_tmp_and_move
 
-    gradio.networking.url_ok = gradio_url_ok_fix
     build_loaded(safetensors.torch, 'load_file')
     build_loaded(torch, 'load')
     return

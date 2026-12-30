@@ -192,8 +192,7 @@ def bind_to_opts(comp, k, save=False, callback=None):
 def make_checkpoint_manager_ui():
     """The top bar. Controls keep the labels saved profiles, sessions and the
     assistant know them by; the plainer names come from headings and style.css.
-    Panels are closed with CSS (javascript/header.js), never visible=False:
-    gradio 6 unmounts those, and the controls inside must stay readable."""
+    Panels are closed by the page, never with visible=False."""
     global \
         ui_checkpoint, \
         ui_vae, \
@@ -461,7 +460,7 @@ def make_checkpoint_manager_ui():
 
     bind_to_opts(ui_clip_skip, "CLIP_stop_at_last_layers", save=True)
 
-    ui_checkpoint.change(checkpoint_change, inputs=[ui_checkpoint], show_progress=False)
+    ui_checkpoint.change(checkpoint_change, inputs=[ui_checkpoint], queue=False, show_progress=False)
     ui_vae.change(modules_change, inputs=[ui_vae], queue=False, show_progress=False)
 
     return
@@ -793,6 +792,7 @@ def forge_main_entry():
     # When img2img is eager (all 20 present) this is a no-op. A preset CHANGE reloads the whole
     # page (see the js below), so a deferred img2img rebuilds fresh in the new mode and never needs
     # to be a live target here.
+    _all_targets = output_targets
     _valid_target_idx = [i for i, c in enumerate(output_targets) if c is not None]
     output_targets = [output_targets[i] for i in _valid_target_idx]
 
@@ -806,6 +806,13 @@ def forge_main_entry():
         full = list(full) + _updates(
             speed_boost_values("Balanced" if fbc_on else "Off")
         )
+        if shared.opts.forge_preset == "flux" and is_chroma_name():
+            # The mode's own values are for distilled Flux. Say what Chroma starts with
+            # here too, or the picture depends on which of the two answers is last.
+            for comp, kind in ((ui_txt2img_cfg, "cfg"), (ui_txt2img_scheduler, "scheduler")):
+                if comp is not None:
+                    i = next(i for i, c in enumerate(_all_targets) if c is comp)
+                    full[i] = gr.update(value=chroma_start(kind, full[i]["value"]))
         return [full[i] for i in _valid_target_idx]
 
     # IN-PLACE mode switch (no restart, no page reload). Handlers on the same
@@ -821,14 +828,17 @@ def forge_main_entry():
     #   2. _on_preset_change_filtered: returns the main txt2img/img2img control updates,
     #      keyed off the forge_preset that handler #1 just set.
     #   3. clickLoraRefresh: refilters the extra-networks tabs.
-    ui_forge_preset.change(
+    mode_applied = ui_forge_preset.change(
         preset_apply_and_refresh_checkpoint,
         inputs=[ui_forge_preset],
         outputs=[ui_checkpoint, ui_vae],
         queue=False,
         show_progress=False,
     )
-    ui_forge_preset.change(
+    # AFTER it, not beside it: it reads the mode that the first one sets. Side by
+    # side it answered with the values of the mode that was being left.
+    global mode_followed
+    mode_followed = mode_applied.then(
         _on_preset_change_filtered,
         inputs=[ui_forge_preset],
         outputs=output_targets,
@@ -849,9 +859,6 @@ def forge_main_entry():
     #   steps    <26 -> 26         (chroma needs more than dev)   back to 20
     #   distilled slider hidden for chroma/schnell (the model ignores it)  shown again
     # Lazy img2img may leave its components None; wire what exists.
-    CHROMA_CFG = 4.0
-    CHROMA_SCHEDULER = "Beta"
-    CHROMA_STEPS = 26
     ui_txt2img_steps = get_a1111_ui_component("txt2img", "Steps")
     ui_img2img_steps = get_a1111_ui_component("img2img", "Steps")
     chroma_targets = [
@@ -870,21 +877,35 @@ def forge_main_entry():
         if c is not None
     ]
 
-    def _chroma_settings_bump(ckpt_name, *vals):
+    def _chroma_settings_bump(ckpt_name, was_chroma, *vals):
+        is_chroma = "chroma" in (ckpt_name or "").lower()
+        if was_chroma and is_chroma:
+            # from one Chroma file to another: these settings are the user's by now
+            return [gr.update() for _ in vals] + [True]
+        out = _chroma_settings(ckpt_name, *vals)
+        if was_chroma and shared.opts.forge_preset != "flux":
+            # the new mode brings its own CFG and schedule, but says nothing about steps
+            out = [
+                gr.update(value=20) if kind == "steps" and val == CHROMA_STEPS else gr.update()
+                for (_, kind), val in zip(chroma_targets, vals)
+            ]
+        return (out if isinstance(out, list) else [out]) + [is_chroma]
+
+    def _chroma_settings(ckpt_name, *vals):
         if shared.opts.forge_preset != "flux":
             return [gr.update() for _ in vals] if len(vals) > 1 else gr.update()
         is_chroma = "chroma" in (ckpt_name or "").lower()
         out = []
         for (_, kind), val in zip(chroma_targets, vals):
             if kind == "cfg":
-                if is_chroma and (val or 0) < 2:
+                if is_chroma and chroma_start(kind, val) != val:
                     out.append(gr.update(value=CHROMA_CFG))
                 elif not is_chroma and val == CHROMA_CFG:
                     out.append(gr.update(value=1.0))
                 else:
                     out.append(gr.update())
             elif kind == "scheduler":
-                if is_chroma and val in ("Automatic", "Simple"):
+                if is_chroma and chroma_start(kind, val) != val:
                     out.append(gr.update(value=CHROMA_SCHEDULER))
                 elif not is_chroma and val == CHROMA_SCHEDULER:
                     out.append(gr.update(value="Simple"))
@@ -911,10 +932,11 @@ def forge_main_entry():
 
     if chroma_targets:
         chroma_comps = [c for c, _ in chroma_targets]
+        was_chroma = gr.State(False)
         ui_checkpoint.change(
             _chroma_settings_bump,
-            inputs=[ui_checkpoint] + chroma_comps,
-            outputs=chroma_comps,
+            inputs=[ui_checkpoint, was_chroma] + chroma_comps,
+            outputs=chroma_comps + [was_chroma],
             queue=False,
             show_progress=False,
         )
@@ -923,8 +945,8 @@ def forge_main_entry():
         # generating chroma at the distilled cfg 1.0 (pure blur).
         Context.root_block.load(
             _chroma_settings_bump,
-            inputs=[ui_checkpoint] + chroma_comps,
-            outputs=chroma_comps,
+            inputs=[ui_checkpoint, was_chroma] + chroma_comps,
+            outputs=chroma_comps + [was_chroma],
             queue=False,
             show_progress=False,
         )
@@ -935,6 +957,8 @@ def forge_main_entry():
         queue=False,
         show_progress=False,
     )
+
+    wire_followers()
 
     # Keep the Replacer profile file in sync with the launch preset. mode_profile.json
     # is only rewritten on an in-app preset switch (or by set_mode.py at start.sh time);
@@ -949,6 +973,104 @@ def forge_main_entry():
 
     refresh_model_loading_parameters()
     return
+
+
+CHROMA_CFG = 4.0
+CHROMA_SCHEDULER = "Beta"
+CHROMA_STEPS = 26
+
+
+def is_chroma_name(name=None):
+    if name is None:
+        name = getattr(shared.opts, "sd_model_checkpoint", "")
+    return "chroma" in (name or "").lower()
+
+
+def chroma_start(kind, value):
+    """What Chroma starts with where `value` was meant for distilled Flux."""
+    if kind == "cfg":
+        return CHROMA_CFG if (value or 0) < 2 else value
+    return CHROMA_SCHEDULER if value in ("Automatic", "Simple") else value
+
+
+mode_followed = None        # the handler that puts a mode's values on the page
+_followers = []             # (control, now, the part of the page it is in), until they are wired
+
+
+def at_open(now):
+    """For a tab that is built when it is first opened: `now()` returns {control: update},
+    what is different from when it was built. Every page gets the same tab, so without this
+    a page opened later shows the lists and values of the first one."""
+    part = gr.context.LocalContext.renderable.get()
+    if part is not None:
+        before = part.at_open
+        part.at_open = lambda: {**(before() if before else {}), **now()}
+
+
+def follows_mode(control, now):
+    """`now()` returns the update that makes `control` right for the mode Forge is in.
+    It is used when a page opens and when the mode is changed."""
+    _followers.append((control, now, gr.context.LocalContext.renderable.get()))
+    return control
+
+
+def wire_followers():
+    """Connect the controls given to follows_mode() in the part that is being built."""
+    part = gr.context.LocalContext.renderable.get()
+    mine = [f for f in _followers if f[2] is part]
+    _followers[:] = [f for f in _followers if f[2] is not part]
+    if not mine or mode_followed is None:
+        return
+    controls = [f[0] for f in mine]
+
+    def values():
+        return [f[1]() for f in mine]
+
+    def handler():
+        out = values()
+        return out if len(out) > 1 else out[0]
+
+    mode_followed.then(handler, inputs=None, outputs=controls, queue=False, show_progress=False)
+    if part is None:
+        Context.root_block.load(handler, inputs=None, outputs=controls, queue=False, show_progress=False)
+    else:
+        at_open(lambda: dict(zip(controls, values())))
+
+
+def follow_mode_in_img2img():
+    """Make the img2img tab, built when it is first opened, follow the mode as txt2img does.
+    """
+    # place in what on_preset_change() returns -> control
+    places = {7: "Size-1", 9: "Size-2", 11: "CFG scale", 13: "Distilled CFG Scale", 15: "sampler_name", 17: "scheduler"}
+    comps = {i: get_a1111_ui_component("img2img", label) for i, label in places.items()}
+    comps = {i: c for i, c in comps.items() if c is not None}
+    if not comps or mode_followed is None:
+        return
+
+    distilled = comps.get(13)
+
+    def useful(name=None):
+        return shared.opts.forge_preset == "flux" and not checkpoint_ignores_distilled(name)
+
+    def values():
+        full = on_preset_change()
+        return [full[i] for i in comps]
+
+    negative = get_a1111_ui_component("img2img", "Negative prompt")
+
+    def now():
+        out = dict(zip(comps.values(), values()))
+        if negative is not None and 11 in comps:
+            out[negative] = {"interactive": out[comps[11]].get("value") != 1}   # not used at CFG 1
+        return out
+
+    mode_followed.then(values, inputs=None, outputs=list(comps.values()), queue=False, show_progress=False)
+    at_open(now)
+    wire_followers()
+    if distilled is not None:
+        ui_checkpoint.change(
+            lambda name: gr.update(visible=useful(name)),
+            inputs=[ui_checkpoint], outputs=[distilled], queue=False, show_progress=False)
 
 
 _set_mode_module = None
@@ -1198,6 +1320,7 @@ def on_preset_change(preset=None):
         ]
 
     if current == "flux":
+        distilled = not checkpoint_ignores_distilled()
         model_mem = _mode_gpu_weights("flux")
         return [
             gr.update(visible=True),  # ui_vae
@@ -1223,10 +1346,12 @@ def on_preset_change(preset=None):
             gr.update(value=getattr(shared.opts, "flux_t2i_cfg", 1)),  # ui_txt2img_cfg
             gr.update(value=getattr(shared.opts, "flux_i2i_cfg", 1)),  # ui_img2img_cfg
             gr.update(
-                visible=True, value=getattr(shared.opts, "flux_t2i_d_cfg", 3.5)
+                visible=distilled,
+                value=getattr(shared.opts, "flux_t2i_d_cfg", 3.5),
             ),  # ui_txt2img_distilled_cfg
             gr.update(
-                visible=True, value=getattr(shared.opts, "flux_i2i_d_cfg", 3.5)
+                visible=distilled,
+                value=getattr(shared.opts, "flux_i2i_d_cfg", 3.5),
             ),  # ui_img2img_distilled_cfg
             gr.update(
                 value=getattr(shared.opts, "flux_t2i_sampler", "Euler")
@@ -1244,7 +1369,8 @@ def on_preset_change(preset=None):
                 visible=True, value=getattr(shared.opts, "flux_t2i_hr_cfg", 1.0)
             ),  # ui_txt2img_hr_cfg
             gr.update(
-                visible=True, value=getattr(shared.opts, "flux_t2i_hr_d_cfg", 3.5)
+                visible=distilled,
+                value=getattr(shared.opts, "flux_t2i_hr_d_cfg", 3.5),
             ),  # ui_txt2img_hr_distilled_cfg
         ]
 

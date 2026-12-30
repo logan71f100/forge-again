@@ -4,6 +4,7 @@ from modules import shared, sd_samplers
 from modules.ui_common import create_refresh_button
 from replacer.options import getHiresFixPositivePromptSuffixExamples, doNotShowUnloadButton
 from replacer.extensions import replacer_extensions
+from replacer.ui.make_advanced_options import followMode
 from replacer.ui.tools_ui import IS_WEBUI_1_5, IS_WEBUI_1_9, AttrDict
 
 
@@ -16,7 +17,7 @@ def getHiresFixCheckpoints():
 
 
 
-def makeHiresFixOptions(comp: AttrDict):
+def makeHiresFixOptions(comp: AttrDict, isDedicatedPage: bool = False):
     with gr.Accordion("HiresFix options", open=False):
         with gr.Tabs():
             with gr.Tab('General'):
@@ -175,6 +176,9 @@ def makeHiresFixOptions(comp: AttrDict):
                         choices=getHiresFixCheckpoints(), value="Use same checkpoint")
                     create_refresh_button(comp.hf_sd_model_checkpoint, modules.sd_models.list_models,
                         lambda: {"choices": getHiresFixCheckpoints()}, "replacer_hf_sd_model_checkpoint")
+
+                    followMode(comp.hf_sd_model_checkpoint,
+                        lambda: gr.update(choices=getHiresFixCheckpoints(), value="Use same checkpoint"), isDedicatedPage)
 
                     comp.hf_disable_cn = gr.Checkbox(
                         label='Disable ControlNet while hires fix',

@@ -371,7 +371,7 @@ class IntegratedFluxTransformer2DModel(nn.Module):
 
         self.final_layer = LastLayer(self.hidden_size, 1, self.out_channels)
 
-    def inner_forward(self, img, img_ids, txt, txt_ids, timesteps, y, guidance=None):
+    def inner_forward(self, img, img_ids, txt, txt_ids, timesteps, y, guidance=None, control=None):
         if img.ndim != 3 or txt.ndim != 3:
             raise ValueError("Input img and txt tensors must have 3 dimensions.")
         img = self.img_in(img)
@@ -400,7 +400,7 @@ class IntegratedFluxTransformer2DModel(nn.Module):
             cache_key = first_block_cache.begin_call(progress=1.0 - t_key, t_key=t_key)
         img_before = img
         img, txt = self.double_blocks[0](img=img, txt=txt, vec=vec, pe=pe)
-        use_cache = cache_key is not None and first_block_cache.should_use_cache(cache_key, img - img_before)
+        use_cache = cache_key is not None and first_block_cache.should_use_cache(cache_key, img - img_before, tag=control and control.tag)
         del img_before
         txt_len = txt.shape[1]
 
@@ -412,11 +412,16 @@ class IntegratedFluxTransformer2DModel(nn.Module):
             # well as the single blocks. Capturing it after the double blocks
             # dropped their whole contribution on every skipped step.
             hidden_before = torch.cat((txt, img), 1) if cache_key is not None else None
-            for block in self.double_blocks[1:]:
-                img, txt = block(img=img, txt=txt, vec=vec, pe=pe)
+            for i, block in enumerate(self.double_blocks):
+                if i > 0:
+                    img, txt = block(img=img, txt=txt, vec=vec, pe=pe)
+                if control is not None:
+                    img = control.add(img, "double", i, len(self.double_blocks))
             img = torch.cat((txt, img), 1)
-            for block in self.single_blocks:
+            for i, block in enumerate(self.single_blocks):
                 img = block(img, vec=vec, pe=pe)
+                if control is not None:
+                    img = control.add(img, "single", i, len(self.single_blocks), start=txt_len)
             if cache_key is not None:
                 first_block_cache.store(cache_key, img - hidden_before)
                 del hidden_before
@@ -485,7 +490,7 @@ class IntegratedFluxTransformer2DModel(nn.Module):
                 img_ids = torch.cat([img_ids, kontext_ids], dim=1)
 
         txt_ids = torch.zeros((bs, context.shape[1], 3), device=img.device, dtype=img.dtype)
-        out = self.inner_forward(img, img_ids, context, txt_ids, timestep, y, guidance)
+        out = self.inner_forward(img, img_ids, context, txt_ids, timestep, y, guidance, control=kwargs.get("control"))
         del img, img_ids, txt_ids, timestep, context
         out = out[:, :img_tokens]
         out = rearrange(out, "b (h w) (c ph pw) -> b c (h ph) (w pw)", h=h_len, w=w_len, ph=2, pw=2)[:, :, :h, :w]
