@@ -560,18 +560,38 @@ def _vram():
 
 # ---------------------------------------------------------------- actions
 
+def _cuda_runtime_dirs(torch_dir):
+    """The folders of the PyTorch install in torch_dir that hold NVIDIA's CUDA runtime.
+
+    PyTorch built for CUDA 13 gets it from NVIDIA's own packages, installed next to it
+    (nvidia/cu13/bin/x86_64 on Windows); PyTorch built for CUDA 12 carries it in torch/lib."""
+    found = []
+    nvidia = os.path.join(os.path.dirname(torch_dir), "nvidia")
+    if os.path.isdir(nvidia):
+        for package in sorted(os.listdir(nvidia)):
+            for sub in (os.path.join("bin", "x86_64"), "bin"):
+                folder = os.path.join(nvidia, package, sub)
+                if os.path.isdir(folder):
+                    found.append(folder)
+    torch_lib = os.path.join(torch_dir, "lib")
+    if os.path.isdir(torch_lib):
+        found.append(torch_lib)
+    return found
+
+
 def _llm_env():
     """Environment for the llama-server subprocess with PyTorch's CUDA runtime
-    libs on PATH. llama-server needs cublas/cublasLt (CUDA 12); rather than bundle
+    libs on PATH. llama-server needs cudart, cublas and cublasLt; rather than bundle
     those ~750 MB NVIDIA redistributables in the repo (they also blow past GitHub's
-    100 MB file limit), we reuse the identical ones the torch cu126 install already
-    ships in torch/lib. Verified drop-in for the patched /sleep+/wake build."""
+    100 MB file limit), we reuse the ones the PyTorch install already brought. The
+    shipped llama-server is built for CUDA 13, like the PyTorch that card_setup.py
+    installs for RTX 20-series and newer."""
     env = os.environ.copy()
     try:
         import torch
-        torch_lib = os.path.join(os.path.dirname(torch.__file__), "lib")
-        if os.path.isdir(torch_lib):
-            env["PATH"] = torch_lib + os.pathsep + env.get("PATH", "")
+        dirs = _cuda_runtime_dirs(os.path.dirname(torch.__file__))
+        if dirs:
+            env["PATH"] = os.pathsep.join(dirs) + os.pathsep + env.get("PATH", "")
     except Exception:
         pass
     if os.name != "nt":

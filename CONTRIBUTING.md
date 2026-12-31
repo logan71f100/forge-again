@@ -13,8 +13,8 @@ cd forge-again
 start.bat            # Windows   (or ./start.sh on Linux, ./start-macos.sh on macOS)
 ```
 
-On first run it downloads a portable Python 3.12, builds the venv, installs torch
-(cu126) and all dependencies, and launches on `http://0.0.0.0:7860`. Re-runs skip
+On first run it downloads a portable Python 3.12, builds the venv, installs the
+PyTorch build for the graphics card (see `card_setup.py`) and all dependencies, and launches on `http://0.0.0.0:7860`. Re-runs skip
 completed steps. Set `FORGE_NO_LLM=1` to skip the ~7.5 GB AI-assistant model download
 while working on unrelated areas. See the [README](README.md) for the model layout
 and launch arguments.

@@ -1,12 +1,12 @@
 # =============================================================================
 # forge-again requirements (ROCm / AMD GPU)
 #
-# Install BEFORE requirements_versions.txt so the ROCm wheels satisfy the
-# torch/torchvision pins and pip does not pull the CUDA builds.
+# For installing by hand. The launchers do not read this file: card_setup.py
+# installs PyTorch for the card, and these are the versions of its "rocm" plan.
+# Install BEFORE requirements_versions.txt so its packages find PyTorch there.
 #
-# The versions here MUST stay in lockstep with requirements_versions.txt
-# (torch 2.13.0, torchvision 0.28.0) -- only the build differs. A mismatched
-# pair does not resolve at all: torchvision 0.18 pairs with torch 2.3, not 2.13.
+# torch and torchvision are a pair: a mismatched one does not resolve at all
+# (torchvision 0.18 pairs with torch 2.3, not 2.13).
 #
 # ROCm level: rocm7.1 is the index that publishes cp312 wheels for torch
 # 2.13.0. Override with TORCH_ROCM_INDEX if AMD ships a different level for

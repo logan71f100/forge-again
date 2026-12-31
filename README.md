@@ -57,17 +57,17 @@ Everything Forge and A1111 do is here: txt2img, img2img, inpainting and outpaint
 
 ### Under the hood
 
-- **Current libraries**: Python 3.12, torch 2.13 (cu126), transformers 5, numpy 2, Pillow 12, diffusers 0.44.
+- **Current libraries**: Python 3.12, PyTorch 2.16 on CUDA 13, transformers 5, numpy 2, Pillow 12, diffusers 0.44.
 - **Installs itself**: the launcher downloads a portable Python, builds the environment and starts. A fresh clone needs no Python on the system, and running it again skips what is done.
 
 ## Performance
 
-See [docs/performance.md](docs/performance.md) for what makes generation faster on an 11 GB card (First Block Cache, the new samplers, CFG-Zero*, the launch flags and swap settings), what is not worth trying on Turing-class GPUs, and the dependency roadmap.
+See [docs/performance.md](docs/performance.md) for what makes generation faster on an 11 GB card (First Block Cache, FlashAttention on RTX 20-series cards, the new samplers, CFG-Zero*, the launch flags and swap settings), what is not worth trying on Turing-class GPUs, and the dependency roadmap.
 
 ## Requirements
 
 - **Windows 10/11** (tested — this is the development platform), **Linux x86_64**, or **macOS** (best-effort, untested). Each has its own single self-contained launcher; the bootstrap uses `curl` and `tar`, built into Windows 10+ and standard on Linux/macOS.
-- **NVIDIA or AMD GPU**. NVIDIA (Windows/Linux) installs the PyTorch CUDA 12.6 wheels; AMD (Linux) is auto-detected and installs the ROCm 7.1 wheels — no system ROCm needed, the wheels bundle their runtime. Developed and verified on 11 GB-class NVIDIA hardware and on an AMD Strix Point iGPU. Everything (including flux and the AI assistant's 9B vision model) runs on 11 GB via offloading and VRAM-hibernate, just slower — more VRAM helps. macOS uses PyTorch's MPS backend (untested).
+- **NVIDIA or AMD GPU**. On NVIDIA (Windows/Linux) the launcher reads the card and installs the PyTorch build for it: PyTorch 2.16 on CUDA 13 for RTX 20-series cards and newer, which needs **NVIDIA driver 580 or newer** (with an older driver the launcher stops and asks you to update it), and PyTorch 2.13 on CUDA 12.6 for GTX 10-series cards and older. `python card_setup.py show` prints what it found. AMD (Linux) is auto-detected and installs the ROCm 7.1 wheels — no system ROCm needed, the wheels bundle their runtime. Developed and verified on 11 GB-class NVIDIA hardware and on an AMD Strix Point iGPU. Everything (including flux and the AI assistant's 9B vision model) runs on 11 GB via offloading and VRAM-hibernate, just slower — more VRAM helps. macOS uses PyTorch's MPS backend (untested).
 - Disk: ~12 GB for Python + dependencies, plus your Stable Diffusion checkpoints. The AI assistant downloads its ~7.5 GB vision model on first launch (skip with `FORGE_NO_LLM=1`); the bundled `llama-server` adds only ~75 MB (its CUDA math libs come from the PyTorch install). Point the assistant at a smaller GGUF in Settings for faster replies on limited VRAM.
 
 ## Quick start
@@ -148,7 +148,6 @@ The launchers pass these by default:
 | `--listen` | serve on all interfaces so other machines on your LAN can connect |
 | `--port <FORGE_PORT>` | UI port, default 7860 |
 | `--api` | enable the `/sdapi/v1/*` REST API (also used by the AI assistant) |
-| `--cuda-malloc` | faster CUDA allocator (Windows/Linux only) |
 | `--no-half-vae` | avoids black-image VAE overflows |
 | `--disable-xformers` | xformers isn't installed; PyTorch attention is used |
 | `--skip-python-version-check` | the bundled Python is already the right one |
@@ -177,6 +176,8 @@ All off by default — add them via `extra-args.txt` / `FORGE_EXTRA_ARGS` if you
 | `--tf32` | TF32 matmul/conv math on RTX 30xx (Ampere) and newer — a solid speedup for a tiny, normally invisible precision loss. Ignored (with a note) on older GPUs. |
 | `--use-sage-attention` | route attention through [SageAttention](https://github.com/thu-ml/SageAttention) (quantized attention kernels) if you've installed it into the venv (`pip install sageattention`). Falls back to PyTorch attention if it isn't installed or a mask is required. |
 
+On an RTX 20-series card, the first start also installs [flash-attention-legacy](https://github.com/sirCamp/flash-attention-legacy), which does the attention of Chroma and Flux about 1.5 times as fast (3.5 MB; skip with `FORGE_NO_FLASH_KERNEL=1`, or add `--no-flash-legacy` to leave it unused). See [docs/performance.md](docs/performance.md).
+
 Note: xformers is deliberately not used — PyTorch's built-in SDPA (flash + memory-efficient attention) is enabled automatically on NVIDIA and covers the same ground on torch ≥ 2.
 
 ## Credits
@@ -200,6 +201,10 @@ Both are included at a pinned upstream commit so their authors can see exactly w
 - **Stable Diffusion** by [Stability AI](https://stability.ai/) / CompVis / Runway; **SDXL** by Stability AI; **FLUX** by [Black Forest Labs](https://blackforestlabs.ai/).
 - **[GFPGAN](https://github.com/TencentARC/GFPGAN)** (Tencent ARC), **[CodeFormer](https://github.com/sczhou/CodeFormer)** (S-Lab), **[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)** — face restoration and upscaling.
 - The annotator/preprocessor implementations bundled under `extensions-builtin/forge_legacy_preprocessors` (MiDaS, ZoeDepth, OpenPose, OneFormer/detectron2 and others) — each from its original research project.
+
+### Downloaded on first start, on RTX 20-series cards
+
+- **[flash-attention-legacy](https://github.com/sirCamp/flash-attention-legacy)** by sirCamp (MIT) — FlashAttention for the cards the usual builds leave out. A copy compiled from its 1.1.0 source is kept with the forge-again releases and installed with its licence.
 
 ### Models used by the detection pipeline
 

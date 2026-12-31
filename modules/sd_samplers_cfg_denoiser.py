@@ -7,6 +7,8 @@ from modules.script_callbacks import CFGDenoiserParams, cfg_denoiser_callback
 from modules.script_callbacks import CFGDenoisedParams, cfg_denoised_callback
 from modules.script_callbacks import AfterCFGCallbackParams, cfg_after_cfg_callback
 from backend.sampling.sampling_function import sampling_function
+from backend.misc.guidance_window import cfg_has_ended
+from backend.misc import stop_request
 
 
 def catenate_conds(conds):
@@ -61,6 +63,9 @@ class CFGDenoiser(torch.nn.Module):
 
         self.need_last_noise_uncond = False
         self.last_noise_uncond = None
+
+        self.schedule = None
+        """the noise levels (sigmas or timesteps) of the run in progress, set by the sampler"""
 
         # Backward Compatibility
         self.mask_before_denoising = False
@@ -159,6 +164,8 @@ class CFGDenoiser(torch.nn.Module):
 
         original_x_device = x.device
         original_x_dtype = x.dtype
+        cfg_end = getattr(self.p, 'cfg_end', None)
+        cfg_ended = cfg_end is not None and cfg_has_ended(cfg_end, self.schedule, sigma.flatten()[0])
 
         if self.classic_ddim_eps_estimation:
             acd = self.inner_model.inner_model.alphas_cumprod
@@ -196,7 +203,14 @@ class CFGDenoiser(torch.nn.Module):
             if shared.opts.s_min_uncond_all:
                 self.p.extra_generation_params["NGMS all steps"] = shared.opts.s_min_uncond_all
 
-        denoised, cond_pred, uncond_pred = sampling_function(self, denoiser_params=denoiser_params, cond_scale=cond_scale, cond_composition=cond_composition)
+        if cfg_ended:
+            # "Stop CFG at": from here the run goes on without CFG and the negative prompt
+            cond_scale = 1.0
+
+        # One call here is every pass of the step, which can be many seconds
+        # of work. The model checks for Interrupt and Skip as it goes.
+        with stop_request.listening(lambda: state.interrupted or state.skipped, sd_samplers_common.InterruptedException):
+            denoised, cond_pred, uncond_pred = sampling_function(self, denoiser_params=denoiser_params, cond_scale=cond_scale, cond_composition=cond_composition)
 
         if self.need_last_noise_uncond:
             self.last_noise_uncond = (x - uncond_pred) / sigma[:, None, None, None]

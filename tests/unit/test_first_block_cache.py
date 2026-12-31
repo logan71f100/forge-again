@@ -31,10 +31,11 @@ class CacheProtocol(unittest.TestCase):
         self.cache = FirstBlockCache()
         self.cache.configure(True, threshold=0.1)
 
-    def step(self, t, first_residual, hidden_residual=None):
+    def step(self, t, first_residual, hidden_residual=None, stream=None, tag=None):
         """Drive one forward pass through the cache protocol; returns whether it hit."""
-        key = self.cache.begin_call(progress=1.0 - t, t_key=t)
-        hit = self.cache.should_use_cache(key, first_residual)
+        self.cache.stream = stream
+        key = self.key = self.cache.begin_call(progress=1.0 - t, t_key=t)
+        hit = self.cache.should_use_cache(key, first_residual, tag=tag)
         if not hit and hidden_residual is not None:
             self.cache.store(key, hidden_residual)
         return hit
@@ -47,8 +48,7 @@ class CacheProtocol(unittest.TestCase):
         self.assertFalse(self.step(1.0, r, h))
         self.assertTrue(self.step(0.9, r.clone()))
         # a hit adds the stored residual to the given hidden state
-        key = self.cache.call_idx
-        self.assertTrue(torch.equal(self.cache.apply(key, torch.zeros(4)), h))
+        self.assertTrue(torch.equal(self.cache.apply(self.key, torch.zeros(4)), h))
         self.assertEqual(self.cache.hits, 1)
 
     def test_misses_when_residual_moved(self):
@@ -74,6 +74,22 @@ class CacheProtocol(unittest.TestCase):
         self.assertTrue(self.step(0.9, cond.clone()))
         self.assertTrue(self.step(0.9, uncond.clone()))
         self.assertEqual(self.cache.hits, 2)
+
+    def test_prompt_never_gets_the_negative_prompts_result(self):
+        # prompt and negative prompt look alike after the first block, so only
+        # knowing which is which keeps them apart
+        r, POS, NEG = torch.ones(4), (0,), (1,)
+        self.assertFalse(self.step(1.0, r, torch.full((4,), 1.0), stream=POS))
+        self.assertFalse(self.step(1.0, r, torch.full((4,), 2.0), stream=NEG))
+        # the negative prompt is left out from here on, and the sampler asks twice per step (Heun)
+        self.assertTrue(self.step(0.9, r.clone(), stream=POS))
+        self.assertTrue(torch.equal(self.cache.apply(self.key, torch.zeros(4)), torch.full((4,), 1.0)))
+        self.assertFalse(self.step(0.9, r.clone(), torch.full((4,), 3.0), stream=POS))  # second ask: nothing of its own saved yet
+
+    def test_a_different_number_of_text_tokens_misses(self):
+        r = torch.ones(4)
+        self.assertFalse(self.step(1.0, r, torch.zeros(6), tag=(None, 2)))
+        self.assertFalse(self.step(0.9, r.clone(), torch.zeros(9), tag=(None, 5)))
 
     def test_batched_call_is_one_slot(self):
         r = torch.ones(2, 4)

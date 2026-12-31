@@ -9,6 +9,7 @@ import platform
 from enum import Enum
 from backend import stream, utils
 from backend.args import args
+from backend.misc import home_copies, debug_trace
 
 
 cpu = torch.device('cpu')
@@ -343,6 +344,21 @@ if ALWAYS_VRAM_OFFLOAD:
 
 PIN_SHARED_MEMORY = args.pin_shared_memory
 
+# Pinned memory cannot be paged out, so this much system memory stays free of it.
+PIN_KEEP_FREE_BYTES = 6 * 1024 * 1024 * 1024
+
+
+def room_to_pin(device, size):
+    """Whether `size` bytes of weights can be pinned for `device`.
+
+    Pinning lets the card fetch weights without waiting. It has to step aside
+    by itself where it cannot help: it only exists for CUDA, and a machine
+    short of system memory is better off without it.
+    """
+    if getattr(device, 'type', None) != 'cuda':
+        return False
+    return psutil.virtual_memory().available - size >= PIN_KEEP_FREE_BYTES
+
 if PIN_SHARED_MEMORY:
     print("Always pin shared GPU memory")
 
@@ -375,9 +391,12 @@ except:
     torch_device_name = ''
     print("Could not pick default device.")
 
-if 'rtx' in torch_device_name.lower():
-    if not args.cuda_malloc:
-        print('Hint: your device supports --cuda-malloc for potential speed improvements.')
+if args.cuda_malloc:
+    # Measured on an 11 GB card with Chroma: this allocator took 2.5 to 3 GB more
+    # of the card than a pass used and kept it. With 6.5 GB of the model on the
+    # card a 1024 x 1024 pass took 55 s; with PyTorch's own allocator, 1.6 s.
+    # Where there was room to spare the two were equally fast.
+    print('Note: --cuda-malloc is on. It keeps far more of the card than a run uses, which can make sampling many times slower when memory is tight. PyTorch\'s own allocator is as fast: leave the option out unless you have measured a gain.')
 
 
 current_loaded_models = []
@@ -558,6 +577,8 @@ class LoadedModel:
         self.model.model_patches_to(self.device)
         self.model.model_patches_to(self.model.model_dtype())
 
+        was_home = home_copies.before_loading(self.model.model)
+
         try:
             self.real_model = self.model.forge_patch_model(patch_model_to)
             self.model.current_device = self.model.load_device
@@ -568,9 +589,11 @@ class LoadedModel:
 
         if do_not_need_cpu_swap:
             print('All loaded to GPU.')
+            debug_trace.add(on_card_mb=round((self.inclusive_memory + self.exclusive_memory) / 1048576), waiting_mb=0)
         else:
             gpu_modules, gpu_modules_only_extras, cpu_modules = build_module_profile(self.real_model, model_gpu_memory_when_using_cpu_swap)
-            pin_memory = PIN_SHARED_MEMORY and is_device_cpu(self.model.offload_device)
+            pin_memory = PIN_SHARED_MEMORY and is_device_cpu(self.model.offload_device) and room_to_pin(
+                self.device, sum(m.total_mem for m in cpu_modules) + sum(m.weight_mem for m in gpu_modules_only_extras))
 
             mem_counter = 0
             swap_counter = 0
@@ -599,14 +622,18 @@ class LoadedModel:
                 mem_counter += m.extra_mem
                 swap_counter += m.weight_mem
 
-            swap_flag = 'Shared' if PIN_SHARED_MEMORY else 'CPU'
+            swap_flag = 'Shared' if pin_memory else 'CPU'
             method_flag = 'asynchronous' if stream.should_use_stream() else 'blocked'
             print(f"{swap_flag} Swap Loaded ({method_flag} method): {swap_counter / (1024 * 1024):.2f} MB, GPU Loaded: {mem_counter / (1024 * 1024):.2f} MB")
+
+            debug_trace.add(on_card_mb=round(mem_counter / 1048576), waiting_mb=round(swap_counter / 1048576), pinned=bool(pin_memory), send_ahead=stream.should_use_stream())
 
             self.model_accelerated = True
 
             global signal_empty_cache
             signal_empty_cache = True
+
+        home_copies.after_loading(self.model.model, was_home)
 
         bake_gguf_model(self.real_model)
 
@@ -618,6 +645,9 @@ class LoadedModel:
         return self.real_model
 
     def model_unload(self, avoid_model_moving=False):
+        from backend.patcher.lora import forget_online_loras
+        forget_online_loras(self.model.model)
+
         if self.model_accelerated:
             for m in self.real_model.modules():
                 if hasattr(m, "prev_parameters_manual_cast"):
@@ -629,6 +659,7 @@ class LoadedModel:
         if avoid_model_moving:
             self.model.forge_unpatch_model()
         else:
+            home_copies.bring_home(self.model.model)
             self.model.forge_unpatch_model(self.model.offload_device)
             self.model.model_patches_to(self.model.offload_device)
 
@@ -650,6 +681,33 @@ dynamic_run_reserve = 0
 def minimum_inference_memory():
     global current_inference_memory, dynamic_run_reserve
     return max(current_inference_memory, dynamic_run_reserve)
+
+
+# The driver reporting less than this share of the card free counts as nearly full.
+CARD_IS_TIGHT_BELOW = 0.15
+
+
+def give_back_idle_memory(device):
+    """Between passes, hand the memory torch has freed but still holds back to
+    the driver, when the card is nearly full.
+
+    torch keeps freed memory so it can reuse it. With prompt and negative
+    prompt taking turns, and other tensors coming and going, what it keeps
+    stops fitting what is asked for next, so it takes a little more from the
+    driver on every pass. When the card is full Windows does not refuse: it
+    quietly moves memory to system RAM, and a 7 s pass takes 25 to 95 s.
+
+    Measured at 1696x2048 with real CFG on an 11 GB card: without this the
+    card was full by the fourth pass and passes 9 and 10 took 25 s and 95 s;
+    with it every pass took 7.1 s, none slower than before.
+    """
+    if getattr(device, 'type', None) != 'cuda' or not is_nvidia():
+        return False
+    free, total = torch.cuda.mem_get_info(device)
+    if free >= total * CARD_IS_TIGHT_BELOW:
+        return False
+    torch.cuda.empty_cache()
+    return True
 
 
 def unload_model_clones(model):
@@ -687,7 +745,8 @@ def free_memory(memory_required, device, keep_loaded=[], free_all=False):
             if shift_model not in keep_loaded:
                 m = current_loaded_models.pop(i)
                 print(f"Unload model {m.model.model.__class__.__name__} ", end="")
-                m.model_unload()
+                with debug_trace.span('unload', model=m.model.model.__class__.__name__, wanted_mb=min(round(memory_required / 1048576), 99999), free_mb=round(free_memory / 1048576) if not offload_everything else None):
+                    m.model_unload()
                 del m
                 unloaded_model = True
 
@@ -714,12 +773,20 @@ def compute_model_gpu_memory_when_using_cpu_swap(current_free_mem, inference_mem
     return int(max(0, suggestion))
 
 
-def load_models_gpu(models, memory_required=0, hard_memory_preservation=0):
+def is_text_model(loaded_model):
+    from backend.patcher.clip import JointTextEncoder
+    return isinstance(loaded_model.model.model, JointTextEncoder)
+
+
+def load_models_gpu(models, memory_required=0, hard_memory_preservation=0, inference_memory=None):
+    """inference_memory: what to keep free for the work these models are loaded
+    for, in place of the reserve for sampling. The decode passes it."""
     global vram_state
 
     execution_start_time = time.perf_counter()
-    memory_to_free = max(minimum_inference_memory(), memory_required) + hard_memory_preservation
-    memory_for_inference = minimum_inference_memory() + hard_memory_preservation
+    least_free = minimum_inference_memory() if inference_memory is None else inference_memory
+    memory_to_free = max(least_free, memory_required) + hard_memory_preservation
+    memory_for_inference = least_free + hard_memory_preservation
 
     models_to_load = []
     models_already_loaded = []
@@ -748,14 +815,34 @@ def load_models_gpu(models, memory_required=0, hard_memory_preservation=0):
     for loaded_model in models_to_load:
         unload_model_clones(loaded_model.model)
 
+    # A GGUF model's weights are rearranged once ("baked") and come out larger:
+    # Flux Q4_K goes from 6.6 to 7.2 GB. That used to happen on the card after
+    # the first load, where each weight made again leaves a hole torch cannot
+    # hand back: 2 to 3 GB of them, enough to push the first picture's working
+    # memory off an 11 GB card (25 s a pass, not 1.1 s). Done here instead, in
+    # system memory, so the size counted below is the size that is loaded and
+    # the card is filled once, in order.
+    for loaded_model in models_to_load:
+        bake_gguf_model(loaded_model.model.model)
+
     total_memory_required = {}
     for loaded_model in models_to_load:
         loaded_model.compute_inclusive_exclusive_memory()
         total_memory_required[loaded_model.device] = total_memory_required.get(loaded_model.device, 0) + loaded_model.exclusive_memory + loaded_model.inclusive_memory * 0.25
 
+    # A text model only visits: it reads the prompt and then waits for the next
+    # one. Making room for all of it throws the image model off the card, to be
+    # put back a moment later: 1.9 s each way for Chroma Q8 and t5xxl on a
+    # 2080 Ti. So nothing is unloaded for it. If it does not fit beside what is
+    # loaded, the code below leaves it in system memory and its weights pass
+    # through the card layer by layer (0.5 s for the same prompt, same result).
+    keep_loaded = models_already_loaded
+    if all(is_text_model(m) for m in models_to_load):
+        keep_loaded = models_already_loaded + [m for m in current_loaded_models if not is_text_model(m)]
+
     for device in total_memory_required:
         if device != torch.device("cpu"):
-            free_memory(total_memory_required[device] * 1.3 + memory_to_free, device, models_already_loaded)
+            free_memory(total_memory_required[device] * 1.3 + memory_to_free, device, keep_loaded)
 
     for loaded_model in models_to_load:
         model = loaded_model.model
@@ -773,6 +860,8 @@ def load_models_gpu(models, memory_required=0, hard_memory_preservation=0):
             current_free_mem = get_free_memory(torch_dev)
             estimated_remaining_memory = current_free_mem - model_require - memory_for_inference
 
+            debug_trace.note('load decision', model=loaded_model.model.model.__class__.__name__, free_mb=round(current_free_mem / 1048576), model_mb=round(model_require / 1048576),
+                             already_on_card_mb=round(previously_loaded / 1048576), reserve_mb=round(memory_for_inference / 1048576), fits=estimated_remaining_memory >= 0)
             print(f"[Memory Management] Target: {loaded_model.model.model.__class__.__name__}, Free GPU: {current_free_mem / (1024 * 1024):.2f} MB, Model Require: {model_require / (1024 * 1024):.2f} MB, Previously Loaded: {previously_loaded / (1024 * 1024):.2f} MB, Inference Require: {memory_for_inference / (1024 * 1024):.2f} MB, Remaining: {estimated_remaining_memory / (1024 * 1024):.2f} MB, ", end="")
 
             if estimated_remaining_memory < 0:
@@ -780,11 +869,16 @@ def load_models_gpu(models, memory_required=0, hard_memory_preservation=0):
                 model_gpu_memory_when_using_cpu_swap = compute_model_gpu_memory_when_using_cpu_swap(current_free_mem, memory_for_inference)
                 if previously_loaded > 0:
                     model_gpu_memory_when_using_cpu_swap = previously_loaded
+                if keep_loaded is not models_already_loaded:
+                    # A visiting text model leaves nothing on the card: what it
+                    # put there would be in the way of sampling and decoding.
+                    model_gpu_memory_when_using_cpu_swap = 0
 
         if vram_set_state == VRAMState.NO_VRAM:
             model_gpu_memory_when_using_cpu_swap = 0
 
-        loaded_model.model_load(model_gpu_memory_when_using_cpu_swap)
+        with debug_trace.span('load', model=loaded_model.model.model.__class__.__name__, reserve_mb=round(memory_for_inference / 1048576)):
+            loaded_model.model_load(model_gpu_memory_when_using_cpu_swap)
         current_loaded_models.insert(0, loaded_model)
 
     moving_time = time.perf_counter() - execution_start_time
@@ -1347,6 +1441,14 @@ def soft_empty_cache(force=False):
             torch.cuda.ipc_collect()
     signal_empty_cache = False
     return
+
+
+def release_pinned_memory():
+    """Hand back the pinned system memory of models that are gone. torch keeps it for the next model
+    that is pinned, which may never come: after Chroma an SD 1.5 server held 4 GB it had no use for."""
+    release = getattr(torch.accelerator, 'empty_host_cache', None)
+    if release is not None and torch.cuda.is_available():
+        release()
 
 
 def unload_all_models():

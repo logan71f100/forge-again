@@ -1,17 +1,61 @@
 # Copyright Forge 2024
 
+import collections
 import time
 import torch
 import contextlib
 
 from backend import stream, memory_management, utils
-from backend.patcher.lora import merge_lora_to_weight
+from backend.misc import debug_trace
+from backend.patcher.lora import merge_lora_to_weight, add_online_loras
 
 
-stash = {}
+# Weights that were sent to the card for one layer and are still in use there,
+# oldest first. The copy runs on its own stream while earlier layers compute, and
+# nothing makes Python wait, so without a limit it would send the whole swapped
+# part of the model at once and fill the card it was meant to save.
+# 128 MB is as fast as 512 MB (7.24 s a pass either way at 1696 x 2048, against
+# 7.50 s without sending ahead; 64 MB starts to cost) and takes no more of the
+# card than not sending ahead does. At 512 MB a big picture with real CFG
+# overflowed the card.
+MAX_BYTES_IN_FLIGHT = 128 * 1024 * 1024
+in_flight = collections.deque()
 
 
-def get_weight_and_bias(layer, weight_args=None, bias_args=None, weight_fn=None, bias_fn=None):
+class InFlight:
+    __slots__ = ('tensors', 'size', 'finished')
+
+    def __init__(self, tensors, size):
+        self.tensors = tensors
+        self.size = size
+        self.finished = None
+
+
+def drop_finished(room_for=0):
+    while in_flight:
+        oldest = in_flight[0]
+        if not oldest.finished.query():
+            if sum(m.size for m in in_flight) + room_for <= MAX_BYTES_IN_FLIGHT:
+                return
+            oldest.finished.synchronize()
+        in_flight.popleft()
+
+
+def send_ahead(layer, device):
+    """Start copying the layer's weights on the second stream and make the main
+    stream wait for them there, not here."""
+    parts = [getattr(layer, k, None) for k in ('weight', 'bias')]
+    size = sum(p.nelement() * p.element_size() for p in parts if p is not None and p.device != device)
+    drop_finished(size)
+    with stream.stream_context()(stream.mover_stream):
+        parts = [p if p is None or p.device == device else p.to(device=device, non_blocking=True) for p in parts]
+        copied = stream.mover_stream.record_event()
+    stream.current_stream.wait_event(copied)
+    debug_trace.count('sent_ahead_mb', size / 1048576)
+    return parts[0], parts[1], InFlight(parts, size)
+
+
+def get_weight_and_bias(layer, weight_args=None, bias_args=None, weight_fn=None, bias_fn=None, sent=None):
     scale_weight = getattr(layer, 'scale_weight', None)
     patches = getattr(layer, 'forge_online_loras', None)
     weight_patches, bias_patches = None, None
@@ -24,28 +68,28 @@ def get_weight_and_bias(layer, weight_args=None, bias_args=None, weight_fn=None,
 
     weight = None
     if layer.weight is not None:
-        weight = layer.weight
+        weight = layer.weight if sent is None else sent[0]
         if weight_fn is not None:
             if weight_args is not None:
                 fn_device = weight_args.get('device', None)
                 if fn_device is not None:
-                    weight = weight.to(device=fn_device)
+                    weight = weight.to(device=fn_device, non_blocking=weight_args.get('non_blocking', False))
             weight = weight_fn(weight)
         if weight_args is not None:
             weight = weight.to(**weight_args)
         if scale_weight is not None:
             weight = weight*scale_weight.to(device=weight.device, dtype=weight.dtype)
         if weight_patches is not None:
-            weight = merge_lora_to_weight(patches=weight_patches, weight=weight, key="online weight lora", computation_dtype=weight.dtype)
+            weight = add_online_loras(layer, 'weight', weight_patches, weight)
 
     bias = None
     if layer.bias is not None:
-        bias = layer.bias
+        bias = layer.bias if sent is None else sent[1]
         if bias_fn is not None:
             if bias_args is not None:
                 fn_device = bias_args.get('device', None)
                 if fn_device is not None:
-                    bias = bias.to(device=fn_device)
+                    bias = bias.to(device=fn_device, non_blocking=bias_args.get('non_blocking', False))
             bias = bias_fn(bias)
         if bias_args is not None:
             bias = bias.to(**bias_args)
@@ -74,10 +118,11 @@ def weights_manual_cast(layer, x, skip_weight_dtype=False, skip_bias_dtype=False
     else:
         bias_args = dict(device=target_device, dtype=target_dtype, non_blocking=non_blocking)
 
-    if stream.should_use_stream():
-        with stream.stream_context()(stream.mover_stream):
-            weight, bias = get_weight_and_bias(layer, weight_args, bias_args, weight_fn=weight_fn, bias_fn=bias_fn)
-            signal = stream.mover_stream.record_event()
+    if stream.should_use_stream() and any(p is not None and p.device != target_device for p in (layer.weight, layer.bias)):
+        # Only the copy goes on the second stream: unpacking there as well would
+        # hold the weights at twice the size for as long as they wait.
+        sent_weight, sent_bias, signal = send_ahead(layer, target_device)
+        weight, bias = get_weight_and_bias(layer, weight_args, bias_args, weight_fn=weight_fn, bias_fn=bias_fn, sent=(sent_weight, sent_bias))
     else:
         weight, bias = get_weight_and_bias(layer, weight_args, bias_args, weight_fn=weight_fn, bias_fn=bias_fn)
 
@@ -86,33 +131,95 @@ def weights_manual_cast(layer, x, skip_weight_dtype=False, skip_bias_dtype=False
 
 @contextlib.contextmanager
 def main_stream_worker(weight, bias, signal):
-    if signal is None or not stream.should_use_stream():
+    if signal is None:
         yield
         return
 
-    with stream.stream_context()(stream.current_stream):
-        stream.current_stream.wait_event(signal)
-        yield
-        finished_signal = stream.current_stream.record_event()
-        stash[id(finished_signal)] = (weight, bias, finished_signal)
-
-    garbage = []
-    for k, (w, b, s) in stash.items():
-        if s.query():
-            garbage.append(k)
-
-    for k in garbage:
-        del stash[k]
+    # What was sent must outlive the maths that uses it, which is still queued
+    # on the card when this returns.
+    yield
+    signal.finished = stream.current_stream.record_event()
+    in_flight.append(signal)
     return
 
 
+def linear_weights(layer, x):
+    """(weight, bias, signal) for a caller that runs a Linear a slice at a time,
+    or None where the weight cannot be sliced: 4-bit layers keep it packed."""
+    ready = getattr(layer, 'weights_for', None)
+    if ready is not None:
+        return ready(x)
+    if type(layer) is PlainLinear:
+        return layer.weight, layer.bias, None
+    return None
+
+
+@contextlib.contextmanager
+def linear_by_piece(layer, x):
+    """`layer(x)` one slice of the output at a time. Gives `piece(start, size)`,
+    which works that slice out when asked and returns it in memory of its own.
+
+    A layer's output is one block of memory otherwise, kept whole for as long
+    as any slice of it is in use. The single blocks of Flux and Chroma make q,
+    k, v and the MLP's input in one Linear, seven times the width of the
+    block: asked for a piece at a time, each can go as soon as it is used, and
+    the widest one need not exist while attention runs.
+
+    The weight is fetched once and kept until the `with` ends. Where it cannot
+    be sliced the layer runs whole on entry and the pieces are views of that.
+    """
+    ready = linear_weights(layer, x)
+    if ready is None:
+        held = [layer(x)]
+        try:
+            yield lambda start, size: held[0][..., start:start + size]
+        finally:
+            held.clear()
+        return
+
+    # in a list so that nothing is kept by a `piece` that outlives the `with`
+    held = [ready[0], ready[1], x]
+
+    def piece(start, size):
+        weight, bias, source = held
+        return torch.nn.functional.linear(source, weight[start:start + size], None if bias is None else bias[start:start + size])
+
+    with main_stream_worker(*ready):
+        del ready
+        try:
+            yield piece
+        finally:
+            held.clear()
+
+
+def linear_of_pieces(layer, pieces):
+    """`layer(torch.cat(pieces, dim=-1))` without making the joined copy: each
+    piece goes through its own columns of the weight and is added onto the
+    result where it lies. The sums come out in a different order, so the last
+    bits can differ."""
+    ready = linear_weights(layer, pieces[0])
+    if ready is None:
+        return layer(torch.cat(pieces, dim=-1))
+
+    weight, bias, signal = ready
+    with main_stream_worker(weight, bias, signal):
+        start = pieces[0].shape[-1]
+        out = torch.nn.functional.linear(pieces[0], weight[:, :start], bias)
+        flat = out.view(-1, out.shape[-1])
+        for part in pieces[1:]:
+            width = part.shape[-1]
+            flat.addmm_(part.reshape(-1, width), weight[:, start:start + width].t())
+            start += width
+    return out
+
+
 def cleanup_cache():
-    if not stream.should_use_stream():
+    if not in_flight and not stream.should_use_stream():
         return
 
     stream.current_stream.synchronize()
     stream.mover_stream.synchronize()
-    stash.clear()
+    in_flight.clear()
     return
 
 
@@ -120,6 +227,9 @@ current_device = None
 current_dtype = None
 current_manual_cast_enabled = False
 current_bnb_dtype = None
+
+
+PlainLinear = torch.nn.Linear  # the real one: using_forge_operations swaps the name for a while
 
 
 class ForgeOperations:
@@ -146,13 +256,16 @@ class ForgeOperations:
             else:
                 super()._load_from_state_dict(state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs)
 
-        def forward(self, x):
+        def weights_for(self, x):
+            """Weight and bias ready to use on `x`, and what keeps them alive if
+            they were sent ahead."""
             if self.parameters_manual_cast:
-                weight, bias, signal = weights_manual_cast(self, x)
-                with main_stream_worker(weight, bias, signal):
-                    return torch.nn.functional.linear(x, weight, bias)
-            else:
-                weight, bias = get_weight_and_bias(self)
+                return weights_manual_cast(self, x)
+            return (*get_weight_and_bias(self), None)
+
+        def forward(self, x):
+            weight, bias, signal = self.weights_for(x)
+            with main_stream_worker(weight, bias, signal):
                 return torch.nn.functional.linear(x, weight, bias)
 
     class Conv2d(torch.nn.Conv2d):
@@ -426,14 +539,17 @@ class ForgeOperationsGGUF(ForgeOperations):
                 setattr(self, k, utils.tensor2parameter(fn(p)))
             return self
 
-        def forward(self, x):
+        def weights_for(self, x):
             if self.bias is not None and self.bias.dtype != x.dtype:
                 self.bias = utils.tensor2parameter(dequantize_tensor(self.bias).to(x.dtype))
 
             if self.weight is not None and self.weight.dtype != x.dtype and getattr(self.weight, 'gguf_cls', None) is None:
                 self.weight = utils.tensor2parameter(self.weight.to(x.dtype))
 
-            weight, bias, signal = weights_manual_cast(self, x, weight_fn=dequantize_tensor, bias_fn=None, skip_bias_dtype=True)
+            return weights_manual_cast(self, x, weight_fn=dequantize_tensor, bias_fn=None, skip_bias_dtype=True)
+
+        def forward(self, x):
+            weight, bias, signal = self.weights_for(x)
             with main_stream_worker(weight, bias, signal):
                 return torch.nn.functional.linear(x, weight, bias)
 

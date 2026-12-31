@@ -9,6 +9,8 @@ import torch
 from torch import nn
 from einops import rearrange, repeat
 from backend.attention import attention_function
+from backend.operations import linear_by_piece, linear_of_pieces
+from backend.misc import stop_request
 from backend.misc.first_block_cache import cache as first_block_cache
 from backend.utils import fp16_fix, tensor2parameter
 
@@ -41,13 +43,102 @@ def rope(pos, dim, theta):
     return out.float()
 
 
+def rotated(x, freqs_cis):
+    """Position encoding applied to q or to k. One at a time, so that a block
+    can let go of the unrotated one before it makes the next."""
+    if x.dtype == torch.float16:
+        # Rotate in the model's own fp16. Going up to fp32 and back, as below,
+        # ends in the same fp16 rounding, so it buys no accuracy that survives
+        # (mean error against exact maths 0.00017 here, 0.00012 there, on
+        # values around 0.8) and costs three times the memory traffic:
+        # at 1696x2048 on a 2080 Ti, 7.9 ms and 1347 MB a call against 2.5 ms
+        # and 687 MB, 57 calls a pass.
+        freqs_cis = freqs_cis.to(x.dtype)
+        pairs = x.reshape(*x.shape[:-1], -1, 1, 2)
+        out = freqs_cis[..., 0] * pairs[..., 0]
+        out.addcmul_(freqs_cis[..., 1], pairs[..., 1])  # added onto the first half, not into a third tensor
+        return out.reshape(*x.shape)
+
+    x_ = x.float().reshape(*x.shape[:-1], -1, 1, 2)
+    out = freqs_cis[..., 0] * x_[..., 0] + freqs_cis[..., 1] * x_[..., 1]
+    del x_
+    return out.reshape(*x.shape).type_as(x)
+
+
 def apply_rope(xq, xk, freqs_cis):
-    xq_ = xq.float().reshape(*xq.shape[:-1], -1, 1, 2)
-    xk_ = xk.float().reshape(*xk.shape[:-1], -1, 1, 2)
-    xq_out = freqs_cis[..., 0] * xq_[..., 0] + freqs_cis[..., 1] * xq_[..., 1]
-    xk_out = freqs_cis[..., 0] * xk_[..., 0] + freqs_cis[..., 1] * xk_[..., 1]
-    del xq_, xk_
-    return xq_out.reshape(*xq.shape).type_as(xq), xk_out.reshape(*xk.shape).type_as(xk)
+    return rotated(xq, freqs_cis), rotated(xk, freqs_cis)
+
+
+def heads(x, num_heads):
+    # rearrange(x, "B L (H D) -> B H L D")
+    return x.view(x.size(0), x.size(1), num_heads, -1).permute(0, 2, 1, 3)
+
+
+GELU_SLICE_BYTES = 32 * 1024 * 1024
+
+
+def gelu_in_place(x):
+    """tanh GELU written back over its input, a slice of the tokens at a time.
+
+    The MLP's hidden layer is the widest thing a block makes, four times the
+    width of the block. Out of place, GELU needs a second tensor that size for
+    a moment, and that moment was a block's peak."""
+    if x.requires_grad:
+        return torch.nn.functional.gelu(x, approximate="tanh")
+    per_token = x[:, :1].nelement() * x.element_size()
+    for part in x.split(max(1, GELU_SLICE_BYTES // max(1, per_token)), dim=1):
+        part.copy_(torch.nn.functional.gelu(part, approximate="tanh"))
+    return x
+
+
+def normed_qkv(attn, x):
+    """q, k and v of a SelfAttention for `x`, q and k normalised, each in
+    memory of its own. From the one Linear they would be three views of a
+    single block, which stays whole until the last of them is done with."""
+    width = x.shape[-1]
+    with linear_by_piece(attn.qkv, x) as piece:
+        q = attn.norm.query_norm(heads(piece(0, width), attn.num_heads))
+        k = attn.norm.key_norm(heads(piece(width, width), attn.num_heads))
+        v = heads(piece(2 * width, width), attn.num_heads)
+    return q, k, v
+
+
+def joined_attention(txt_qkv, img_qkv, pe):
+    """Attention over text and image tokens together, from each side's q, k
+    and v. The lists are emptied as their parts are joined."""
+    q = rotated(torch.cat((txt_qkv.pop(0), img_qkv.pop(0)), dim=2), pe)
+    k = rotated(torch.cat((txt_qkv.pop(0), img_qkv.pop(0)), dim=2), pe)
+    v = torch.cat((txt_qkv.pop(0), img_qkv.pop(0)), dim=2)
+    return attention_function(q, k, v, q.shape[1], skip_reshape=True)
+
+
+def mlp_in_place(mlp, x):
+    """A block's MLP (Linear, tanh GELU, Linear) with the GELU done in place."""
+    x = mlp[0](x)
+    x = gelu_in_place(x)
+    return mlp[2](x)
+
+
+def single_stream(block, x, scale, shift, pe):
+    """What a single block adds to `x`, before its gate.
+
+    linear1 makes q, k, v and the MLP's input in one go, seven times the width
+    of the block, and all of it used to stay until the MLP was done. Here each
+    piece is made when it is needed: q, k and v go once attention has run, and
+    the MLP's input does not exist until then. linear2 takes attention and MLP
+    as they are, in place of a joined copy five times the width."""
+    width, mlp_width, num_heads = block.hidden_size, block.mlp_hidden_dim, block.num_heads
+    x_mod = (1 + scale) * block.pre_norm(x) + shift
+    with linear_by_piece(block.linear1, x_mod) as piece:
+        q = rotated(block.norm.query_norm(heads(piece(0, width), num_heads)), pe)
+        k = rotated(block.norm.key_norm(heads(piece(width, width), num_heads)), pe)
+        v = heads(piece(2 * width, width), num_heads)
+        attn = attention_function(q, k, v, num_heads, skip_reshape=True)
+        del q, k, v
+        mlp = piece(3 * width, mlp_width)
+    del x_mod, piece
+    mlp = gelu_in_place(mlp)
+    return linear_of_pieces(block.linear2, (attn, mlp))
 
 
 def timestep_embedding(t, dim, max_period=10000, time_factor=1000.0):
@@ -207,58 +298,32 @@ class DoubleStreamBlock(nn.Module):
     def forward(self, img, txt, vec, pe):
         img_mod1_shift, img_mod1_scale, img_mod1_gate, img_mod2_shift, img_mod2_scale, img_mod2_gate = self.img_mod(vec)
 
-        img_modulated = self.img_norm1(img)
-        img_modulated = (1 + img_mod1_scale) * img_modulated + img_mod1_shift
+        img_qkv = list(normed_qkv(self.img_attn, (1 + img_mod1_scale) * self.img_norm1(img) + img_mod1_shift))
         del img_mod1_shift, img_mod1_scale
-        img_qkv = self.img_attn.qkv(img_modulated)
-        del img_modulated
-
-        # img_q, img_k, img_v = rearrange(img_qkv, "B L (K H D) -> K B H L D", K=3, H=self.num_heads)
-        B, L, _ = img_qkv.shape
-        H = self.num_heads
-        D = img_qkv.shape[-1] // (3 * H)
-        img_q, img_k, img_v = img_qkv.view(B, L, 3, H, D).permute(2, 0, 3, 1, 4)
-        del img_qkv
-
-        img_q, img_k = self.img_attn.norm(img_q, img_k, img_v)
 
         txt_mod1_shift, txt_mod1_scale, txt_mod1_gate, txt_mod2_shift, txt_mod2_scale, txt_mod2_gate = self.txt_mod(vec)
         del vec
 
-        txt_modulated = self.txt_norm1(txt)
-        txt_modulated = (1 + txt_mod1_scale) * txt_modulated + txt_mod1_shift
+        txt_qkv = list(normed_qkv(self.txt_attn, (1 + txt_mod1_scale) * self.txt_norm1(txt) + txt_mod1_shift))
         del txt_mod1_shift, txt_mod1_scale
-        txt_qkv = self.txt_attn.qkv(txt_modulated)
-        del txt_modulated
 
-        # txt_q, txt_k, txt_v = rearrange(txt_qkv, "B L (K H D) -> K B H L D", K=3, H=self.num_heads)
-        B, L, _ = txt_qkv.shape
-        txt_q, txt_k, txt_v = txt_qkv.view(B, L, 3, H, D).permute(2, 0, 3, 1, 4)
-        del txt_qkv
-
-        txt_q, txt_k = self.txt_attn.norm(txt_q, txt_k, txt_v)
-
-        q = torch.cat((txt_q, img_q), dim=2)
-        del txt_q, img_q
-        k = torch.cat((txt_k, img_k), dim=2)
-        del txt_k, img_k
-        v = torch.cat((txt_v, img_v), dim=2)
-        del txt_v, img_v
-
-        attn = attention(q, k, v, pe=pe)
-        del pe, q, k, v
+        attn = joined_attention(txt_qkv, img_qkv, pe)
+        del pe, txt_qkv, img_qkv
         txt_attn, img_attn = attn[:, :txt.shape[1]], attn[:, txt.shape[1]:]
         del attn
 
-        img = img + img_mod1_gate * self.img_attn.proj(img_attn)
+        img_attn, txt_attn = self.img_attn.proj(img_attn), self.txt_attn.proj(txt_attn)
+        img = img + img_mod1_gate * img_attn
         del img_attn, img_mod1_gate
-        img = img + img_mod2_gate * self.img_mlp((1 + img_mod2_scale) * self.img_norm2(img) + img_mod2_shift)
-        del img_mod2_gate, img_mod2_scale, img_mod2_shift
+        hidden = mlp_in_place(self.img_mlp, (1 + img_mod2_scale) * self.img_norm2(img) + img_mod2_shift)
+        img = img + img_mod2_gate * hidden
+        del img_mod2_gate, img_mod2_scale, img_mod2_shift, hidden
 
-        txt = txt + txt_mod1_gate * self.txt_attn.proj(txt_attn)
+        txt = txt + txt_mod1_gate * txt_attn
         del txt_attn, txt_mod1_gate
-        txt = txt + txt_mod2_gate * self.txt_mlp((1 + txt_mod2_scale) * self.txt_norm2(txt) + txt_mod2_shift)
-        del txt_mod2_gate, txt_mod2_scale, txt_mod2_shift
+        hidden = mlp_in_place(self.txt_mlp, (1 + txt_mod2_scale) * self.txt_norm2(txt) + txt_mod2_shift)
+        txt = txt + txt_mod2_gate * hidden
+        del txt_mod2_gate, txt_mod2_scale, txt_mod2_shift, hidden
 
         img = fp16_fix(img)
         txt = fp16_fix(txt)
@@ -285,21 +350,8 @@ class SingleStreamBlock(nn.Module):
     def forward(self, x, vec, pe):
         mod_shift, mod_scale, mod_gate = self.modulation(vec)
         del vec
-        x_mod = (1 + mod_scale) * self.pre_norm(x) + mod_shift
-        del mod_shift, mod_scale
-        qkv, mlp = torch.split(self.linear1(x_mod), [3 * self.hidden_size, self.mlp_hidden_dim], dim=-1)
-        del x_mod
-
-        # q, k, v = rearrange(qkv, "B L (K H D) -> K B H L D", K=3, H=self.num_heads)
-        qkv = qkv.view(qkv.size(0), qkv.size(1), 3, self.num_heads, self.hidden_size // self.num_heads)
-        q, k, v = qkv.permute(2, 0, 3, 1, 4)
-        del qkv
-
-        q, k = self.norm(q, k, v)
-        attn = attention(q, k, v, pe=pe)
-        del q, k, v, pe
-        output = self.linear2(torch.cat((attn, self.mlp_act(mlp)), dim=2))
-        del attn, mlp
+        output = single_stream(self, x, mod_scale, mod_shift, pe)
+        del mod_shift, mod_scale, pe
 
         x = x + mod_gate * output
         del mod_gate, output
@@ -400,7 +452,7 @@ class IntegratedFluxTransformer2DModel(nn.Module):
             cache_key = first_block_cache.begin_call(progress=1.0 - t_key, t_key=t_key)
         img_before = img
         img, txt = self.double_blocks[0](img=img, txt=txt, vec=vec, pe=pe)
-        use_cache = cache_key is not None and first_block_cache.should_use_cache(cache_key, img - img_before, tag=control and control.tag)
+        use_cache = cache_key is not None and first_block_cache.should_use_cache(cache_key, img - img_before, tag=(control and control.tag, txt.shape[1]))
         del img_before
         txt_len = txt.shape[1]
 
@@ -413,12 +465,14 @@ class IntegratedFluxTransformer2DModel(nn.Module):
             # dropped their whole contribution on every skipped step.
             hidden_before = torch.cat((txt, img), 1) if cache_key is not None else None
             for i, block in enumerate(self.double_blocks):
+                stop_request.stop_if_asked()
                 if i > 0:
                     img, txt = block(img=img, txt=txt, vec=vec, pe=pe)
                 if control is not None:
                     img = control.add(img, "double", i, len(self.double_blocks))
             img = torch.cat((txt, img), 1)
             for i, block in enumerate(self.single_blocks):
+                stop_request.stop_if_asked()
                 img = block(img, vec=vec, pe=pe)
                 if control is not None:
                     img = control.add(img, "single", i, len(self.single_blocks), start=txt_len)

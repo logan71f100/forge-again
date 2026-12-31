@@ -36,6 +36,7 @@ from modules.sd_models import apply_token_merging, forge_model_reload
 from modules_forge.utils import apply_circular_forge
 from modules_forge import main_entry
 from backend import memory_management
+from backend.misc import debug_trace
 from backend.modules.k_prediction import rescale_zero_terminal_snr_sigmas
 
 
@@ -142,6 +143,7 @@ class StableDiffusionProcessing:
     steps: int = 50
     cfg_scale: float = 7.0
     distilled_cfg_scale: float = 3.5
+    cfg_end: float = None  # "Stop CFG at": see backend/misc/guidance_window.py
     width: int = 512
     height: int = 512
     restore_faces: bool = None
@@ -217,10 +219,13 @@ class StableDiffusionProcessing:
     pixels_after_sampling = []
 
     def clear_prompt_cache(self):
-        self.cached_c = [None, None, None]
-        self.cached_uc = [None, None, None]
+        # This run must fill the lists the next run will look in. As two
+        # separate pairs, what this run worked out was thrown away with it and
+        # the next run read the same prompt again.
         StableDiffusionProcessing.cached_c = [None, None, None]
         StableDiffusionProcessing.cached_uc = [None, None, None]
+        self.cached_c = StableDiffusionProcessing.cached_c
+        self.cached_uc = StableDiffusionProcessing.cached_uc
 
     def __post_init__(self):
         if self.sampler_index is not None:
@@ -759,6 +764,10 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
     if firstpass_use_distilled_cfg_scale:
         generation_params['Distilled CFG Scale'] = p.distilled_cfg_scale
 
+    cfg_end = getattr(p, 'cfg_end', None)
+    if cfg_end is not None and cfg_end < 1.0 and p.cfg_scale > 1.0:
+        generation_params['CFG end'] = cfg_end
+
     noise_source_type = get_noise_source_type()
 
     generation_params.update({
@@ -921,7 +930,12 @@ def is_stale_inference_tensor_error(e: BaseException) -> bool:
 
 
 def manage_model_and_prompt_cache(p: StableDiffusionProcessing):
-    global need_global_unload
+    global need_global_unload, last_run_loading_state
+
+    loading_state = current_loading_state()
+    if loading_state == last_run_loading_state:
+        need_global_unload = False
+    last_run_loading_state = loading_state
 
     p.sd_model, just_reloaded = forge_model_reload()
 
@@ -932,6 +946,24 @@ def manage_model_and_prompt_cache(p: StableDiffusionProcessing):
         p.clear_prompt_cache()
 
     need_global_unload = False
+
+
+last_run_loading_state = None
+
+
+def current_loading_state():
+    """Everything that decides how a model sits in memory. Opening the page
+    re-sends the memory settings and dragging a slider can end where it began:
+    both raise need_global_unload, and neither is a reason to reload anything."""
+    from backend import stream
+    from backend.args import dynamic_args
+    return (
+        memory_management.current_inference_memory,
+        memory_management.PIN_SHARED_MEMORY,
+        stream.stream_activated,
+        dynamic_args.get('online_lora', False),
+        str(sd_models.model_data.forge_loading_parameters),
+    )
 
 
 def process_images(p: StableDiffusionProcessing) -> Processed:
@@ -955,6 +987,8 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         # minimum_inference_memory() at load time.
         est_mb = estimate_run_inference_memory(p)
         memory_management.dynamic_run_reserve = est_mb * 1024 * 1024
+        debug_trace.begin_run(size=f'{p.width}x{p.height}', steps=p.steps, sampler=p.sampler_name, cfg=p.cfg_scale, batch=p.batch_size,
+                              mode=getattr(shared.opts, 'forge_preset', '?'), reserve_mb=round(memory_management.minimum_inference_memory() / 1048576))
         user_mb = memory_management.current_inference_memory / (1024 * 1024)
         if est_mb > user_mb:
             print(f'[Memory] Raising inference reserve to {est_mb} MB for this run '
@@ -1034,6 +1068,8 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
             ))
 
     finally:
+        debug_trace.end_run(stopped_early=bool(shared.state.interrupted or shared.state.skipped))
+
         # restore original options
         if p.override_settings_restore_afterwards:
             set_config(stored_opts, save_config=False)
@@ -1158,7 +1194,8 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             # the last silent stretch before sampling: on a T5-class text
             # encoder this is seconds of a progress bar that cannot move yet
             shared.state.textinfo = "Encoding prompt…"
-            p.setup_conds()
+            with debug_trace.span('prompt'):
+                p.setup_conds()
             shared.state.textinfo = None
 
             p.extra_generation_params.update(p.sd_model.extra_generation_params)

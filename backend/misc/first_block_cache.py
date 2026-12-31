@@ -16,13 +16,20 @@ run and resets it before every sampling pass, so hires-fix passes never see
 residuals from the first pass.
 
 Cond and uncond may arrive in one batched call or as separate calls at the
-same timestep. Calls are numbered within a timestep and each slot keeps its
-own residuals, so slot k of step n is only ever compared with slot k of step
-n-1. A mismatch (different batch shape, or a genuinely different input) just
-fails the similarity test and computes the step in full -- the cache can only
-skip work, never produce output from the wrong stream.
+same timestep. The sampler says which prompts the coming pass carries
+(`stream`), and calls are numbered within a timestep per stream, so a slot is
+only ever compared with the same prompts' slot of the step before. Numbering
+every call in one row is not enough: when the negative prompt is left out for
+part of a run (CFG 1 steps, "Ignore negative prompt during early sampling",
+NGMS) the prompt would land in the negative prompt's slot and be given its
+saved result -- a wrong picture, or a crash where the two have a different
+number of text tokens. A mismatch that remains (different batch shape, a
+different number of tokens) just computes the step in full -- the cache can
+only skip work, never produce output from the wrong stream.
 """
 import torch
+
+from backend.misc import debug_trace
 
 
 class FirstBlockCache:
@@ -49,7 +56,8 @@ class FirstBlockCache:
     def reset(self):
         self.entries = {}
         self.last_t = None
-        self.call_idx = -1
+        self.stream = None  # which prompts the coming pass carries; the sampler sets it
+        self.seen = {}      # stream -> calls so far at this timestep
         self.hits = 0
         self.calls = 0
 
@@ -70,21 +78,21 @@ class FirstBlockCache:
                 # new sampling pass started without reset() -- drop everything
                 self.entries = {}
             self.last_t = t_key
-            self.call_idx = 0
-        else:
-            self.call_idx += 1
+            self.seen = {}
+        index = self.seen.get(self.stream, 0)
+        self.seen[self.stream] = index + 1
         self.calls += 1
         if progress < self.start or progress > self.end:
             return None
-        return self.call_idx
+        return (self.stream, index)
 
     def should_use_cache(self, key, first_residual, tag=None):
         """Decide from the first block's residual whether the rest of the
         network can be skipped. On a miss the new residual becomes the
         reference; on a hit the reference is kept, so drift accumulates until
         it crosses the threshold (this is what bounds the error). `tag` names
-        what else is at work in this pass, such as a ControlNet: once that
-        changes, the cached result no longer applies."""
+        what else is at work in this pass, such as a ControlNet or the number
+        of text tokens: once that changes, the cached result no longer applies."""
         if key is None:
             return False
         entry = self.entries.get(key)
@@ -97,9 +105,11 @@ class FirstBlockCache:
             return False
         prev = entry['first_residual']
         diff = relative_l1_distance(prev, first_residual)
+        debug_trace.add(cache_change=round(diff, 4), cache_limit=self.threshold)
         if diff < self.threshold:
             entry['hits'] += 1
             self.hits += 1
+            debug_trace.add(skipped=True, skips_in_a_row=entry['hits'])
             return True
         entry['first_residual'] = first_residual
         entry['hits'] = 0

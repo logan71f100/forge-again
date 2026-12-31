@@ -136,10 +136,11 @@ coverage.xml
 # upstream contribution staging (patches + issue drafts, posted manually)
 /upstream-patches/
 
-# llama-server's CUDA math libs are reused from the torch install (torch/lib) at
-# launch — NVIDIA redistributables, not our code, and each exceeds GitHub's 100MB limit
-/forge-llm/cublas64_12.dll
-/forge-llm/cublasLt64_12.dll
+# llama-server's CUDA libraries are reused from the PyTorch install at launch —
+# NVIDIA redistributables, not our code, and each exceeds GitHub's 100MB limit
+/forge-llm/cublas64_1*.dll
+/forge-llm/cublasLt64_1*.dll
+/forge-llm/cudart64_1*.dll
 
 # llama.cpp source + per-backend builds that start.sh fetches, patches and
 # compiles on demand (Linux/macOS). Build products, not source — the patch in
@@ -159,3 +160,6 @@ coverage.xml
 # FastUI saved presets (user data)
 /fastui-presets.json
 /fastui-presets.json.tmp
+
+# --debug run traces (backend/misc/debug_trace.py)
+/debug-runs/

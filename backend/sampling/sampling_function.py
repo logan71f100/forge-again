@@ -9,9 +9,13 @@ import collections
 
 from backend import memory_management
 from backend.sampling.condition import Condition, compile_conditions, compile_weighted_conditions
-from backend.operations import cleanup_cache
+from backend.operations import cleanup_cache, in_flight
+from backend.misc import stop_request
+from backend import stream
 from backend.args import dynamic_args, args
 from backend import utils
+from backend.misc import debug_trace
+from backend.misc.first_block_cache import cache as first_block_cache
 
 
 def get_area_and_mult(conds, x_in, timestep_in):
@@ -151,6 +155,15 @@ def compute_cond_indices(cond_or_uncond, sigmas):
     return cond_indices, uncond_indices
 
 
+def free_between_passes(device):
+    """Free memory for the pass that comes next. Weights sent ahead for the pass before are done with, but
+    count as used until they are dropped: about 110 MB, enough to make prompt and negative prompt run one
+    after the other where they fit together."""
+    if in_flight:
+        cleanup_cache()
+    return memory_management.get_free_memory(device)
+
+
 def calc_cond_uncond_batch(model, cond, uncond, x_in, timestep, model_options):
     out_cond = torch.zeros_like(x_in)
     out_count = torch.ones_like(x_in) * 1e-37
@@ -177,6 +190,7 @@ def calc_cond_uncond_batch(model, cond, uncond, x_in, timestep, model_options):
             to_run += [(p, UNCOND)]
 
     while len(to_run) > 0:
+        stop_request.stop_if_asked()
         first = to_run[0]
         first_shape = first[0][0].shape
         to_batch_temp = []
@@ -190,7 +204,7 @@ def calc_cond_uncond_batch(model, cond, uncond, x_in, timestep, model_options):
         if memory_management.signal_empty_cache:
             memory_management.soft_empty_cache()
 
-        free_memory = memory_management.get_free_memory(x_in.device)
+        free_memory = free_between_passes(x_in.device)
 
         if (not args.disable_gpu_warning) and x_in.device.type == 'cuda':
             free_memory_mb = free_memory / (1024.0 * 1024.0)
@@ -211,6 +225,11 @@ def calc_cond_uncond_batch(model, cond, uncond, x_in, timestep, model_options):
             if model.memory_required(input_shape) < free_memory:
                 to_batch = batch_amount
                 break
+
+        pass_facts = {}
+        if debug_trace.enabled:
+            pass_facts = dict(free_mb=round(free_memory / 1048576), could_run_together=len(to_batch_temp), latent=list(first_shape)[-2:],
+                              estimate_mb=round(model.memory_required([len(to_batch) * first_shape[0]] + list(first_shape)[1:]) / 1048576))
 
         input_x = []
         mult = []
@@ -267,10 +286,13 @@ def calc_cond_uncond_batch(model, cond, uncond, x_in, timestep, model_options):
             c['control'] = control.get_control(input_x, timestep_, control_cond, len(cond_or_uncond))
             c['control_model'] = control
 
-        if 'model_function_wrapper' in model_options:
-            output = model_options['model_function_wrapper'](model.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).chunk(batch_chunks)
-        else:
-            output = model.apply_model(input_x, timestep_, **c).chunk(batch_chunks)
+        first_block_cache.stream = tuple(cond_or_uncond)
+        with debug_trace.span('pass', batch=batch_chunks, negative=[bool(v) for v in cond_or_uncond], sigma=round(float(timestep.flatten()[0]), 4), **pass_facts):
+            if 'model_function_wrapper' in model_options:
+                output = model_options['model_function_wrapper'](model.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).chunk(batch_chunks)
+            else:
+                output = model.apply_model(input_x, timestep_, **c).chunk(batch_chunks)
+        memory_management.give_back_idle_memory(input_x.device)
         del input_x
 
         for o in range(batch_chunks):
@@ -397,8 +419,10 @@ def sampling_prepare(unet, x):
         hard_memory_preservation=additional_inference_memory
     )
 
-    if unet.has_online_lora():
-        utils.nested_move_to_device(unet.lora_patches, device=unet.current_device, dtype=unet.model.computation_dtype)
+    # The LoRAs are not moved to the card here any more. The layers never used
+    # that copy (they keep their own list of the originals), so it only took up
+    # the card memory reserved above. add_online_loras now fills that memory
+    # with what the layers do use.
 
     real_model = unet.model
 
@@ -411,8 +435,6 @@ def sampling_prepare(unet, x):
 
 
 def sampling_cleanup(unet):
-    if unet.has_online_lora():
-        utils.nested_move_to_device(unet.lora_patches, device=unet.offload_device)
     for cnet in unet.list_controlnets():
         cnet.cleanup()
     cleanup_cache()

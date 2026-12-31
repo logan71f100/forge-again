@@ -843,7 +843,7 @@ class ServerSession:
 
         cmd = [venv_python(), "launch.py", "--port", str(self.port), "--api",
                "--skip-install", "--skip-python-version-check", "--no-half-vae",
-               "--disable-xformers", "--cuda-malloc",
+               "--disable-xformers",
                "--ui-settings-file", settings,
                "--ui-config-file", os.path.join(self.tmp, "ui-config.json"),
                "--ckpt-dir", os.path.join(models, "checkpoints", self.mode),

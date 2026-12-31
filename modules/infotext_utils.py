@@ -429,6 +429,10 @@ Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 965400086, Size: 512x512, Model
     if "Clip skip" not in res:
         res["Clip skip"] = "1"
 
+    # Missing "CFG end" means CFG ran to the end of the run
+    if "CFG end" not in res:
+        res["CFG end"] = "1"
+
     hypernet = res.get("Hypernet", None)
     if hypernet is not None:
         res["Prompt"] += f"""<hypernet:{hypernet}:{res.get("Hypernet strength", "1.0")}>"""

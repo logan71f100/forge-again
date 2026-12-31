@@ -346,7 +346,7 @@ def requirements_met(requirements_file):
 
     with open(requirements_file, "r", encoding="utf8") as file:
         for line in file:
-            if line.strip() == "":
+            if line.strip() == "" or line.lstrip().startswith("#"):    # a comment line is not an unmet requirement
                 continue
 
             m = re.match(re_requirement, line)
@@ -383,8 +383,10 @@ def is_rocm_requested():
 
 
 def prepare_environment():
-    torch_index_url = os.environ.get('TORCH_INDEX_URL', "https://download.pytorch.org/whl/cu121")
-    torch_command = os.environ.get('TORCH_COMMAND', f"pip install torch==2.3.1 torchvision==0.18.1 --extra-index-url {torch_index_url}")
+    # PyTorch depends on the graphics card: card_setup.py (in the project folder) picks the build
+    # and the launchers run it before this. Here it is only the fallback for a launch.py started
+    # without them. TORCH_COMMAND, a full pip command, replaces that choice.
+    torch_command = os.environ.get('TORCH_COMMAND')
     if args.use_ipex:
         if platform.system() == "Windows":
             # The "Nuullll/intel-extension-for-pytorch" wheels were built from IPEX source for Intel Arc GPU: https://github.com/intel/intel-extension-for-pytorch/tree/xpu-main
@@ -405,14 +407,6 @@ def prepare_environment():
             # See https://intel.github.io/intel-extension-for-pytorch/index.html#installation for details.
             torch_index_url = os.environ.get('TORCH_INDEX_URL', "https://pytorch-extension.intel.com/release-whl/stable/xpu/us/")
             torch_command = os.environ.get('TORCH_COMMAND', f"pip install torch==2.0.0a0 intel-extension-for-pytorch==2.0.110+gitba7f6c1 --extra-index-url {torch_index_url}")
-    # AMD ROCm: same torch/torchvision VERSIONS as the CUDA path, from the ROCm
-    # index. Verified to exist for cp312: torch 2.13.0+rocm7.1 and torchvision
-    # 0.28.0+rocm7.1. Keep these in lockstep with requirements_versions.txt --
-    # a mismatched pair (e.g. torchvision 0.18, which pairs with torch 2.3) does
-    # not resolve at all. Override the ROCm level with TORCH_ROCM_INDEX.
-    elif is_rocm_requested():
-        torch_index_url = os.environ.get('TORCH_ROCM_INDEX', "https://download.pytorch.org/whl/rocm7.1")
-        torch_command = os.environ.get('TORCH_COMMAND', f"pip install torch==2.13.0 torchvision==0.28.0 --index-url {torch_index_url}")
     requirements_file = os.environ.get('REQS_FILE', "requirements_versions.txt")
     requirements_file_for_npu = os.environ.get('REQS_FILE_FOR_NPU', "requirements_npu.txt")
 
@@ -457,7 +451,14 @@ def prepare_environment():
     print(f"Commit hash: {commit}")
 
     if args.reinstall_torch or not is_installed("torch") or not is_installed("torchvision"):
-        run(f'"{python}" -m {torch_command}', "Installing torch and torchvision", "Couldn't install torch", live=True)
+        if torch_command:
+            run(f'"{python}" -m {torch_command}', "Installing torch and torchvision", "Couldn't install torch", live=True)
+        else:
+            import card_setup
+            # --rocm is the same request as start.sh's FORGE_GPU=rocm
+            environ = dict(os.environ, FORGE_GPU='rocm') if is_rocm_requested() else os.environ
+            if card_setup.install_torch(environ=environ, again=args.reinstall_torch):
+                raise RuntimeError("Couldn't install torch")
         startup_timer.record("install torch")
 
     if args.use_ipex:
@@ -517,9 +518,18 @@ def prepare_environment():
     if not os.path.isfile(requirements_file_for_npu):
         requirements_file_for_npu = os.path.join(script_path, requirements_file_for_npu)
 
-    if "torch_npu" in torch_command and not requirements_met(requirements_file_for_npu):
+    if "torch_npu" in (torch_command or "") and not requirements_met(requirements_file_for_npu):
         run_pip(f"install -r \"{requirements_file_for_npu}\"", "requirements_for_npu")
         startup_timer.record("install requirements_for_npu")
+
+    if not args.skip_install:
+        # FlashAttention for RTX 20-series cards, fetched once where it applies. Never fatal.
+        try:
+            import card_setup
+            card_setup.install_parts()
+        except Exception as e:
+            print(f"[card] skipped: {e}")
+        startup_timer.record("card parts")
 
     if not args.skip_install:
         run_extensions_installers(settings_file=args.ui_settings_file)
