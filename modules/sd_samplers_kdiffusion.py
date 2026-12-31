@@ -141,6 +141,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
         sigmas = self.get_sigmas(p, steps).to(x.device)
         sigma_sched = sigmas[steps - t_enc - 1:]
+        self.model_wrap_cfg.schedule = sigma_sched
 
         x = x.to(noise)
 
@@ -200,6 +201,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         steps = steps or p.steps
 
         sigmas = self.get_sigmas(p, steps).to(x.device)
+        self.model_wrap_cfg.schedule = sigmas
 
         if opts.sgm_noise_multiplier:
             p.extra_generation_params["SGM noise multiplier"] = True

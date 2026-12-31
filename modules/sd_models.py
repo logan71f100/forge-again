@@ -459,6 +459,7 @@ def reload_model_weights(sd_model=None, info=None, forced_reload=False):
 
 def unload_model_weights(sd_model=None, info=None):
     memory_management.unload_all_models()
+    memory_management.release_pinned_memory()
     return
 
 
@@ -503,6 +504,7 @@ def forge_model_reload():
         memory_management.unload_all_models()
         memory_management.soft_empty_cache()
         gc.collect()
+        memory_management.release_pinned_memory()       # after the old model is really gone
 
     timer.record("unload existing model")
 

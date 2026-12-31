@@ -92,6 +92,11 @@ WORKDIR /app
 
 # Install dependencies FIRST, from just the requirements file, so edits to the
 # source don't invalidate the (very expensive) dependency layer.
+#
+# PyTorch: an image is built once for whatever card it later runs on, so it
+# cannot ask card_setup.py for the card's build the way the launchers do. It
+# carries the build every NVIDIA card and driver can run (card_setup.py's
+# "cuda12" plan). The assistant's llama-server above is built for the same CUDA.
 COPY requirements_versions.txt /app/requirements_versions.txt
 RUN python -m pip install --no-cache-dir --upgrade pip \
     && python -m pip install --no-cache-dir \

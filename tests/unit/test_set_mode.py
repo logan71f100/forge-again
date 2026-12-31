@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import re
 import tempfile
 import unittest
 
@@ -47,6 +48,26 @@ class SetModeModels(unittest.TestCase):
     def test_no_models(self):
         for mode in ("sd", "xl", "flux"):
             self.assertEqual(self.switch(mode), "")
+
+    def test_every_mode_sends_weights_ahead(self):
+        for mode in ("sd", "xl", "flux"):
+            self.switch(mode)
+            self.config(forge_async_loading="Queue", forge_pin_shared_memory="CPU")
+            self.switch(mode)
+            c = self.config()
+            self.assertEqual((c["forge_async_loading"], c["forge_pin_shared_memory"]), ("Async", "Shared"), mode)
+
+    def test_and_so_do_the_page_and_a_fresh_install(self):
+        """Read from the source: neither file can be imported without the whole server."""
+        folder = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "modules_forge")
+        with open(os.path.join(folder, "main_entry.py"), encoding="utf-8") as f:
+            page = f.read()
+        with open(os.path.join(folder, "shared_options.py"), encoding="utf-8") as f:
+            defaults = f.read()
+        for name, value in (("async_loading", "Async"), ("pin_shared_memory", "Shared")):
+            self.assertEqual(re.findall(rf'opts\.set\("forge_{name}", "(\w+)"\)', page), [value])
+            self.assertEqual(re.findall(rf'value="(\w+)"\),  # ui_forge_{name}\n', page), [value] * 3)
+            self.assertEqual(re.findall(rf'"forge_{name}": OptionInfo\(\'(\w+)\'\)', defaults), [value])
 
     def test_picks_first_download(self):
         self.assertEqual(self.switch("xl"), "")

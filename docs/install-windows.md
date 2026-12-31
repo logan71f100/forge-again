@@ -6,7 +6,11 @@ first, including the AI assistant with its prebuilt VRAM-hibernate server.
 ## Requirements
 
 - Windows 10 or 11
-- An **NVIDIA GPU** (dependencies install CUDA 12.6 wheels) and a current driver
+- An **NVIDIA GPU**. The launcher reads the card and installs the PyTorch build for
+  it. RTX 20-series cards and newer get PyTorch 2.16 on CUDA 13, which needs
+  **driver 580 or newer**: with an older driver the launcher stops and asks you to
+  [update it](https://www.nvidia.com/drivers). GTX 10-series cards and older get
+  PyTorch 2.13 on CUDA 12.6.
 - ~12 GB of disk for Python and dependencies, plus your models
 - Nothing else — no system Python, no Git, no CUDA toolkit. `curl` and `tar` ship with
   Windows 10+ and that's all the bootstrap needs. If `git` isn't on your PATH the

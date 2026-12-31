@@ -48,8 +48,8 @@ exports `PYTORCH_ENABLE_MPS_FALLBACK=1` for the integer operations Metal does no
 
 ## What to expect
 
-- **CUDA-specific launch arguments don't apply.** `--cuda-malloc` is a no-op, and the
-  launcher passes `--disable-xformers` already (xformers is CUDA-only).
+- **CUDA-specific launch arguments don't apply.** The launcher passes
+  `--disable-xformers` already (xformers is CUDA-only).
 - **Memory pressure behaves differently.** Apple Silicon shares one pool between CPU and
   GPU, so Forge's VRAM management heuristics — written for discrete cards — don't map
   cleanly. SDXL should be workable on a machine with plenty of unified memory; Flux is

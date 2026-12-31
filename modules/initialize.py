@@ -54,6 +54,9 @@ def initialize():
     sd_models.setup_model()
     startup_timer.record("setup SD model")
 
+    from backend.misc import debug_trace
+    debug_trace.start()
+
     from modules.shared_cmd_options import cmd_opts
 
     from modules import codeformer_model

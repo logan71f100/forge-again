@@ -37,7 +37,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REQS = os.path.join(HERE, "requirements_versions.txt")
 
-# torch/torchvision carry a +cu126 local version and live on a separate index;
+# torch/torchvision are installed by card_setup.py for the graphics card, from their own index;
 # reinstalling them here would be slow and could silently fetch a CPU wheel.
 SKIP = {"torch", "torchvision"}
 

@@ -53,6 +53,7 @@ parser.add_argument("--always-offload-from-vram", action="store_true")
 parser.add_argument("--pytorch-deterministic", action="store_true")
 
 parser.add_argument("--cuda-malloc", action="store_true")
+parser.add_argument("--debug", action="store_true", help="trace every generation (timings, card memory, decisions): a summary in the console and the full trace in debug-runs/")
 parser.add_argument("--cuda-stream", action="store_true")
 parser.add_argument("--pin-shared-memory", action="store_true")
 
@@ -67,6 +68,9 @@ parser.add_argument("--pin-shared-memory", action="store_true")
 parser.add_argument("--cudnn-benchmark", action="store_true")
 parser.add_argument("--tf32", action="store_true")
 parser.add_argument("--use-sage-attention", action="store_true")
+# FlashAttention for cards older than the 30-series (flash-attention-legacy) is used when its
+# module is installed; this leaves it out, to compare with and without.
+parser.add_argument("--no-flash-legacy", action="store_true")
 #   --fast-fp16-accumulation lets fp16 matmuls accumulate in fp16 instead of
 #                        fp32 (torch.backends.cuda.matmul.allow_fp16_accumulation,
 #                        torch >= 2.7). ComfyUI's `--fast fp16_accumulation`.

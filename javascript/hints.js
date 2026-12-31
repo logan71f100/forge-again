@@ -13,6 +13,7 @@ var titles = {
     "Batch count": "How many batches of images to create (has no impact on generation performance or VRAM usage)",
     "Batch size": "How many image to create in a single batch (increases generation performance at cost of higher VRAM usage)",
     "CFG Scale": "Classifier Free Guidance Scale - how strongly the image should conform to prompt - lower values produce more creative results",
+    "Stop CFG at": "How far through the run CFG and the negative prompt stay on. 1 = the whole run (normal). With CFG above 1 every step runs the model twice, once for the prompt and once for the negative prompt; after this point each step runs it once, so the rest of the run takes about half the time. What a picture shows is decided early, so around 0.5 usually gives the same picture with slightly different fine detail. Lower values start to change the picture. Does nothing when CFG Scale is 1.",
     "Seed": "A value that determines the output of random number generator - if you create an image with same parameters and seed as another image, you'll get the same result",
     "\u{1f3b2}\ufe0f": "Set seed to -1, which will cause a new random number to be used every time",
     "\u267b\ufe0f": "Reuse seed from last generation, mostly useful if it was randomized",

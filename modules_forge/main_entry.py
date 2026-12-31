@@ -971,6 +971,11 @@ def forge_main_entry():
     except Exception as e:
         print(f"[forge] could not sync Replacer mode profile: {e}")
 
+    # The saved memory settings have to reach the loader here. Until now only the
+    # page did that, when it loaded: a server used through the API alone kept a
+    # 1 GB reserve and no send-ahead whatever config.json said, and sending it
+    # the same values again changed nothing, because they matched the saved ones.
+    refresh_memory_management_settings()
     refresh_model_loading_parameters()
     return
 
@@ -1118,8 +1123,8 @@ def _apply_mode_inplace(mode):
         shared.opts.set(
             "forge_inference_memory", sm._scaled_infmem(m["infmem"], int(total_vram))
         )
-        shared.opts.set("forge_async_loading", "Queue")
-        shared.opts.set("forge_pin_shared_memory", "CPU")
+        shared.opts.set("forge_async_loading", "Async")
+        shared.opts.set("forge_pin_shared_memory", "Shared")
         shared.opts.set("forge_unet_storage_dtype", m["udtype"])
         shared.opts.set("replacer_detection_prompt_examples", ex["det"])
         shared.opts.set("replacer_positive_prompt_examples", ex["pos"])
@@ -1235,8 +1240,8 @@ def on_preset_change(preset=None):
             gr.update(
                 visible=False, value="Automatic"
             ),  # ui_forge_unet_storage_dtype_options
-            gr.update(visible=False, value="Queue"),  # ui_forge_async_loading
-            gr.update(visible=False, value="CPU"),  # ui_forge_pin_shared_memory
+            gr.update(visible=False, value="Async"),  # ui_forge_async_loading
+            gr.update(visible=False, value="Shared"),  # ui_forge_pin_shared_memory
             gr.update(
                 visible=False, value=_mode_gpu_weights("sd")
             ),  # ui_forge_inference_memory
@@ -1282,8 +1287,8 @@ def on_preset_change(preset=None):
             gr.update(
                 visible=True, value="Automatic"
             ),  # ui_forge_unet_storage_dtype_options
-            gr.update(visible=False, value="Queue"),  # ui_forge_async_loading
-            gr.update(visible=False, value="CPU"),  # ui_forge_pin_shared_memory
+            gr.update(visible=False, value="Async"),  # ui_forge_async_loading
+            gr.update(visible=False, value="Shared"),  # ui_forge_pin_shared_memory
             gr.update(visible=True, value=model_mem),  # ui_forge_inference_memory
             gr.update(
                 value=getattr(shared.opts, "xl_t2i_width", 896)
@@ -1328,8 +1333,8 @@ def on_preset_change(preset=None):
             gr.update(
                 visible=True, value="Automatic"
             ),  # ui_forge_unet_storage_dtype_options
-            gr.update(visible=True, value="Queue"),  # ui_forge_async_loading
-            gr.update(visible=True, value="CPU"),  # ui_forge_pin_shared_memory
+            gr.update(visible=True, value="Async"),  # ui_forge_async_loading
+            gr.update(visible=True, value="Shared"),  # ui_forge_pin_shared_memory
             gr.update(visible=True, value=model_mem),  # ui_forge_inference_memory
             gr.update(
                 value=getattr(shared.opts, "flux_t2i_width", 896)

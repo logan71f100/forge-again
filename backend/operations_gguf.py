@@ -47,7 +47,15 @@ class ParameterGGUF(torch.nn.Parameter):
         return self.real_shape
 
     def __new__(cls, tensor=None, requires_grad=False, no_init=False):
-        return super().__new__(cls, torch.tensor(tensor.data), requires_grad=requires_grad)
+        data = tensor.data
+        if not isinstance(data, torch.Tensor):
+            # straight from the file reader: read it into memory once
+            data = torch.tensor(data)
+        # A tensor is wrapped as it is. Copying it here (torch.tensor) copied
+        # every weight a second time on each move between system memory and the
+        # card, on every pass for the swapped part, and the copy of a pinned
+        # tensor is no longer pinned.
+        return torch.Tensor._make_subclass(cls, data, requires_grad)
 
     def dequantize_as_pytorch_parameter(self):
         if self.gguf_cls is not None:

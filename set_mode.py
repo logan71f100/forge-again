@@ -227,8 +227,11 @@ def write_mode_files(mode, here=None):
     c["forge_additional_modules"] = m["mods"]
     c["forge_preset"] = mode
     c["forge_inference_memory"] = m["infmem"]   # GPU Weights = total - this; reserve pre-scaled to the card
-    c["forge_async_loading"] = "Queue"
-    c["forge_pin_shared_memory"] = "CPU"
+    # What does not fit on the card waits in system memory and is sent ahead of
+    # the layer that needs it. Flux and Chroma rarely fit; SDXL and ControlNets
+    # do not on a small card. Where everything fits this changes nothing.
+    c["forge_async_loading"] = "Async"
+    c["forge_pin_shared_memory"] = "Shared"
     c["forge_unet_storage_dtype"] = m["udtype"]
     c["replacer_detection_prompt_examples"] = ex["det"]
     c["replacer_positive_prompt_examples"] = ex["pos"]

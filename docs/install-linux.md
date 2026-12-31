@@ -13,8 +13,11 @@ If you want the path most likely to just work, use Docker.
 ## Requirements
 
 - x86_64 Linux
-- An **NVIDIA GPU** (installs the CUDA 12.6 torch wheels) **or an AMD GPU**
-  (auto-detected; installs the ROCm 7.1 torch wheels). `FORCE_GPU=nvidia|rocm|vulkan|cpu`
+- An **NVIDIA GPU** **or an AMD GPU**. On NVIDIA the launcher reads the card and
+  installs the PyTorch build for it: PyTorch 2.16 on CUDA 13 for RTX 20-series
+  cards and newer, which needs **driver 580 or newer** (with an older driver the
+  launcher stops and asks you to update it), and PyTorch 2.13 on CUDA 12.6 for GTX
+  10-series cards and older. AMD is auto-detected and gets the ROCm 7.1 torch wheels. `FORCE_GPU=nvidia|rocm|vulkan|cpu`
   overrides detection.
 - `curl` and `tar` (standard everywhere); for the AI assistant's on-first-run
   build also `git`, `cmake` and a C compiler (skipped gracefully if absent)

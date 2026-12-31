@@ -4,6 +4,7 @@ import packages_3rdparty.webui_lora_collection.lora as lora_utils_webui
 import packages_3rdparty.comfyui_lora_collection.lora as lora_utils_comfyui
 
 from backend import memory_management, utils
+from backend.misc import home_copies
 
 
 extra_weight_calculators = {}
@@ -352,6 +353,62 @@ def merge_lora_to_weight(patches, weight, key="online_lora", computation_dtype=t
     return weight
 
 
+def combine_plain_loras(patches, weight):
+    """All LoRAs of one weight as a single pair, so that
+    weight + up @ down is what merge_lora_to_weight gives for them.
+
+    None when any of them is more than a plain LoRA (DoRA, LoKr, a diff, a
+    scaled or partly patched weight): those depend on the order they are
+    applied in and keep the long way."""
+    ups, downs = [], []
+    for strength, v, strength_model, offset, function in patches:
+        if strength_model != 1.0 or offset is not None or function is not None:
+            return None
+        if not isinstance(v, tuple) or len(v) != 2 or v[0] != 'lora':
+            return None
+        up, down, alpha, mid, dora_scale = v[1][:5]
+        if mid is not None or dora_scale is not None:
+            return None
+        up, down = up.flatten(start_dim=1), down.flatten(start_dim=1)
+        if up.shape[0] != weight.shape[0] or down.shape[1] != weight[0].numel() or up.shape[1] != down.shape[0]:
+            return None
+        scale = strength * (alpha / down.shape[0] if alpha is not None else 1.0)
+        ups.append(up.to(device=weight.device, dtype=torch.float32) * scale)
+        downs.append(down.to(device=weight.device, dtype=torch.float32))
+    if not ups:
+        return None
+    return torch.cat(ups, dim=1).to(weight.dtype), torch.cat(downs, dim=0).to(weight.dtype)
+
+
+@torch.inference_mode()
+def add_online_loras(layer, name, patches, weight):
+    """The weight with the layer's LoRAs added, for one pass.
+
+    The long way built every LoRA's full-size change and added them one after
+    the other, for every layer on every pass, from matrices that were still in
+    system memory. Three rank-32 LoRAs on Chroma cost 0.8 s a pass that way
+    (2080 Ti). Here they are combined once, kept on the card, and added in a
+    single step."""
+    ready = getattr(layer, 'forge_online_loras_ready', None)
+    if ready is None:
+        ready = layer.forge_online_loras_ready = {}
+    where = (weight.device, weight.dtype, weight.shape)
+    entry = ready.get(name)
+    if entry is None or entry[0] is not patches or entry[1] != where:
+        entry = ready[name] = (patches, where, combine_plain_loras(patches, weight))
+    if entry[2] is None:
+        return merge_lora_to_weight(patches=patches, weight=weight, key="online " + name + " lora", computation_dtype=weight.dtype)
+    up, down = entry[2]
+    return torch.addmm(weight.flatten(start_dim=1), up, down).reshape(weight.shape)
+
+
+def forget_online_loras(model):
+    """Drop what add_online_loras keeps on the card."""
+    for m in model.modules():
+        if hasattr(m, 'forge_online_loras_ready'):
+            del m.forge_online_loras_ready
+
+
 def get_parameter_devices(model):
     parameter_devices = {}
     for key, p in model.named_parameters():
@@ -385,6 +442,11 @@ class LoraLoader:
         if hashes == self.loaded_hash and not force_refresh:
             return
 
+        # Merging writes new weights: what waits in system memory is then not
+        # what the card holds, and must not be put back over it.
+        if self.backup or not all(online_mode for (_, _, _, online_mode) in lora_patches.keys()):
+            home_copies.forget(self.model)
+
         # Merge Patches
 
         all_patches = {}
@@ -403,6 +465,8 @@ class LoraLoader:
 
         for m in set(self.online_backup):
             del m.forge_online_loras
+            if hasattr(m, 'forge_online_loras_ready'):
+                del m.forge_online_loras_ready
 
         self.online_backup = []
 

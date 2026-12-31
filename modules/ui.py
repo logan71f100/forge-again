@@ -343,6 +343,9 @@ def create_ui():
                             distilled_cfg_scale = gr.Slider(minimum=0.0, maximum=30.0, step=0.1, label='Distilled CFG Scale', value=3.5, elem_id="txt2img_distilled_cfg_scale", visible=not main_entry.checkpoint_ignores_distilled())
                             cfg_scale = gr.Slider(minimum=1.0, maximum=30.0, step=0.1, label='CFG Scale', value=7.0, elem_id="txt2img_cfg_scale")
                             cfg_scale.change(lambda x: gr.update(interactive=(x != 1)), inputs=[cfg_scale], outputs=[toprow.negative_prompt], queue=False, show_progress=False)
+                        with gr.Row():
+                            cfg_end = gr.Slider(minimum=0.0, maximum=1.0, step=0.05, label='Stop CFG at', value=1.0, elem_id="txt2img_cfg_end")
+                            cfg_scale.change(lambda x: gr.update(interactive=(x != 1)), inputs=[cfg_scale], outputs=[cfg_end], queue=False, show_progress=False)
 
                     elif category == "checkboxes":
                         with FormRow(elem_classes="checkboxes-row", variant="compact"):
@@ -455,6 +458,7 @@ def create_ui():
                 batch_size,
                 cfg_scale,
                 distilled_cfg_scale,
+                cfg_end,
                 height,
                 width,
                 enable_hr,
@@ -528,6 +532,7 @@ def create_ui():
                 PasteField(toprow.negative_prompt, "Negative prompt", api="negative_prompt"),
                 PasteField(cfg_scale, "CFG scale", api="cfg_scale"),
                 PasteField(distilled_cfg_scale, "Distilled CFG Scale", api="distilled_cfg_scale"),
+                PasteField(cfg_end, "CFG end", api="cfg_end"),
                 PasteField(width, "Size-1", api="width"),
                 PasteField(height, "Size-2", api="height"),
                 PasteField(batch_size, "Batch size", api="batch_size"),
@@ -750,6 +755,9 @@ def create_ui():
                             cfg_scale = gr.Slider(minimum=1.0, maximum=30.0, step=0.1, label='CFG Scale', value=7.0, elem_id="img2img_cfg_scale")
                             image_cfg_scale = gr.Slider(minimum=0, maximum=3.0, step=0.05, label='Image CFG Scale', value=1.5, elem_id="img2img_image_cfg_scale", visible=False)
                             cfg_scale.change(lambda x: gr.update(interactive=(x != 1)), inputs=[cfg_scale], outputs=[toprow.negative_prompt], queue=False, show_progress=False)
+                        with gr.Row():
+                            cfg_end = gr.Slider(minimum=0.0, maximum=1.0, step=0.05, label='Stop CFG at', value=1.0, elem_id="img2img_cfg_end")
+                            cfg_scale.change(lambda x: gr.update(interactive=(x != 1)), inputs=[cfg_scale], outputs=[cfg_end], queue=False, show_progress=False)
 
                     elif category == "checkboxes":
                         with FormRow(elem_classes="checkboxes-row", variant="compact"):
@@ -829,6 +837,7 @@ def create_ui():
                 batch_size,
                 cfg_scale,
                 distilled_cfg_scale,
+                cfg_end,
                 image_cfg_scale,
                 denoising_strength,
                 selected_scale_tab,
@@ -926,6 +935,7 @@ def create_ui():
                 (toprow.negative_prompt, "Negative prompt"),
                 (cfg_scale, "CFG scale"),
                 (distilled_cfg_scale, "Distilled CFG Scale"),
+                (cfg_end, "CFG end"),
                 (image_cfg_scale, "Image CFG scale"),
                 (width, "Size-1"),
                 (height, "Size-2"),

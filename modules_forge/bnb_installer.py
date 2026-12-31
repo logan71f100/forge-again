@@ -2,7 +2,8 @@ import importlib.metadata
 
 from modules.launch_utils import run_pip
 
-target_bitsandbytes_version = '0.45.3'
+# 0.51 carries the binaries for both PyTorch builds card_setup.py installs (CUDA 12.6 and CUDA 13)
+target_bitsandbytes_version = '0.51.0'
 
 
 def try_install_bnb():

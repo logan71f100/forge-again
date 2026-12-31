@@ -1,3 +1,4 @@
+import importlib
 import math
 import torch
 import einops
@@ -321,6 +322,56 @@ def attention_xformers(q, k, v, heads, mask=None, attn_precision=None, skip_resh
     return out
 
 
+# FlashAttention for the cards the usual FlashAttention builds leave out: GTX 10-series, 20-series
+# and GTX 16-series (flash-attention-legacy, MIT licence). Optional: used when its module can be
+# imported on such a card; card_setup.py installs a compiled copy on RTX 20-series cards.
+# Here it gets half precision, no mask and a head size it has; everything else goes to the built-in
+# attention as before.
+# Measured on a 2080 Ti against the built-in attention: 1.6x at 14080 and at 4608 tokens with head
+# size 128 (Chroma and Flux), 1.3x at SDXL's 4096 tokens, and slower on SDXL's 77 words of prompt.
+# So only where both sides are long.
+FLASH_LEGACY_HEADS = (32, 64, 72, 80, 96, 128, 256)
+FLASH_LEGACY_TOKENS = 2048
+
+
+def load_flash_legacy(load=importlib.import_module):
+    """The kernel's module where it is installed and loads, else None."""
+    try:
+        return load("flash_attn_legacy")
+    except ModuleNotFoundError:
+        return None
+    except ImportError as e:        # compiled for another PyTorch or Python
+        print(f"FlashAttention for older cards is installed but does not load, so it is not used: {e}")
+        return None
+
+
+FLASH_LEGACY = None
+if not args.no_flash_legacy and torch.cuda.is_available() and torch.cuda.get_device_capability() < (8, 0):
+    FLASH_LEGACY = load_flash_legacy()
+    if FLASH_LEGACY is not None:
+        print("Using FlashAttention for older cards (flash-attention-legacy) where it fits")
+
+
+def flash_legacy_fits(q, k, v, dim_head, mask, tokens):
+    """tokens: how many q and k have, the shorter of the two."""
+    return (FLASH_LEGACY is not None and mask is None and dim_head in FLASH_LEGACY_HEADS and tokens >= FLASH_LEGACY_TOKENS
+            and q.is_cuda and q.dtype == k.dtype == v.dtype == torch.float16)
+
+
+def attention_flash_legacy(q, k, v):
+    """q, k, v as (batch, heads, tokens, head size); the same back, or None when the kernel would
+    not have it, which turns it off for the rest of the session."""
+    global FLASH_LEGACY
+    try:
+        return FLASH_LEGACY.flash_attention(q, k, v)
+    except memory_management.OOM_EXCEPTION:
+        raise
+    except Exception as e:
+        print(f"FlashAttention for older cards failed and is off until Forge is restarted: {type(e).__name__}: {e}")
+        FLASH_LEGACY = None
+        return None
+
+
 def attention_pytorch(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False):
     if skip_reshape:
         b, _, _, dim_head = q.shape
@@ -332,7 +383,11 @@ def attention_pytorch(q, k, v, heads, mask=None, attn_precision=None, skip_resha
             (q, k, v),
         )
 
-    out = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=0.0, is_causal=False)
+    out = None
+    if flash_legacy_fits(q, k, v, dim_head, mask, min(q.shape[2], k.shape[2])):
+        out = attention_flash_legacy(q, k, v)
+    if out is None:
+        out = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=0.0, is_causal=False)
     out = (
         out.transpose(1, 2).reshape(b, -1, heads * dim_head)
     )

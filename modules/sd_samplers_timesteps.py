@@ -81,6 +81,7 @@ class CompVisSampler(sd_samplers_common.Sampler):
 
         timesteps = self.get_timesteps(p, steps).to(x.device)
         timesteps_sched = timesteps[:t_enc]
+        self.model_wrap_cfg.schedule = timesteps_sched
 
         alphas_cumprod = shared.sd_model.alphas_cumprod
         sqrt_alpha_cumprod = torch.sqrt(alphas_cumprod[timesteps[t_enc]])
@@ -129,6 +130,7 @@ class CompVisSampler(sd_samplers_common.Sampler):
 
         steps = steps or p.steps
         timesteps = self.get_timesteps(p, steps).to(x.device)
+        self.model_wrap_cfg.schedule = timesteps
 
         extra_params_kwargs = self.initialize(p)
         parameters = inspect.signature(self.func).parameters

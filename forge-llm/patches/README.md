@@ -69,7 +69,7 @@ cmake --build build --target llama-server -j 8
 
 Set `-DCMAKE_CUDA_ARCHITECTURES` to your GPU: `75` = Turing (20-series), `86` =
 Ampere (30-series), `89` = Ada (40-series), `120` = Blackwell (50-series). The
-shipped Windows binary was built with CUDA 12.8 and MSVC 2019 build tools, for any
+shipped Windows binary was built with CUDA 13.5 and the Visual Studio 2022 C++ tools, for any
 processor with AVX2 (`-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON
 -DGGML_F16C=ON -DGGML_BMI2=ON -DGGML_SSE42=ON`). Use the same options when the binary
 is meant for more than the PC it is built on.

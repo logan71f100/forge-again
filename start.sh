@@ -341,79 +341,35 @@ fi
 
 # Stamp tracks requirements_versions.txt hash so deps get re-installed on updates.
 REQHASH="$(venv/bin/python -c "import hashlib;print(hashlib.sha256(open('requirements_versions.txt','rb').read()).hexdigest()[:16])" 2>/dev/null || true)"
-# Which requirements file the installs use. requirements_versions.txt pins the
-# CUDA build (torch==2.13.0+cu126 via the cu126 index) and "+cu126" is a
-# DIFFERENT local version from "+rocm7.1"/"+cpu" -- so on a non-NVIDIA box that
-# pin is never satisfied and pip replaces the working torch with the CUDA one.
-# Forge then dies with "Found no NVIDIA driver" on a machine that has no NVIDIA
-# hardware at all. Generate a filtered copy at a STABLE path and hand it to both
-# installers: ours below, and launch.py's own requirements check (which re-runs
-# this and would otherwise undo it) via REQS_FILE.
-REQ_INSTALL=requirements_versions.txt
-if [ "$GPU" != "nvidia" ]; then
-  REQ_INSTALL="$PWD/venv/requirements-platform.txt"
-  mkdir -p venv
-  grep -vE '^(torch==|torchvision==|--extra-index-url[[:space:]]+https://download\.pytorch\.org/whl/cu)' \
-    requirements_versions.txt > "$REQ_INSTALL"
-  export REQS_FILE="$REQ_INSTALL"
-fi
-# Tell launch.py which GPU we picked. Without this its prepare_environment()
-# falls back to the CUDA torch_command and reinstalls the wrong wheel.
+# Tell card_setup.py and launch.py which GPU we picked: both choose the PyTorch
+# build from it.
 export FORGE_GPU="$GPU"
 
+NEEDDEPS=""
 if [ ! -f venv/.deps_installed ] || [ -z "$REQHASH" ] || ! grep -qx "$REQHASH" venv/.deps_installed 2>/dev/null; then
+  NEEDDEPS=1
   [ -f venv/.deps_installed ] && echo "[bootstrap] requirements changed since last install; updating ..."
   echo "[bootstrap] upgrading pip ..."
   venv/bin/python -m pip install --upgrade pip || fail
+fi
 
-  # Install third-party torch (platform) BEFORE requirements so the latter
-  # satisfies `torch`, `torchvision` pins instead of fighting pip's solver.
-  # NOTE: $GPU picks the llama.cpp backend for the AI assistant AND the torch
-  # build, but they are NOT the same decision. PyTorch has no usable Vulkan
-  # compute backend, so "vulkan" can only ever mean CPU-only image generation --
-  # on an AMD card the GPU answer for torch is always ROCm. Keep the versions
-  # identical to requirements_versions.txt (torch 2.13.0 / torchvision 0.28.0)
-  # so the requirements install below is satisfied instead of fighting pip.
-  echo "[bootstrap] installing torch ($GPU) ..."
-  case "$GPU" in
-    rocm)
-      # Official ROCm wheels: self-contained (they bundle the ROCm runtime), so
-      # no system ROCm install is required. Verified present for cp312 at
-      # rocm7.1. Override the level with TORCH_ROCM_INDEX for other cards.
-      venv/bin/python -m pip install \
-        --index-url "${TORCH_ROCM_INDEX:-https://download.pytorch.org/whl/rocm7.1}" \
-        torch==2.13.0 \
-        torchvision==0.28.0 || fail
-      ;;
-    nvidia)
-      venv/bin/python -m pip install \
-        --index-url https://download.pytorch.org/whl/cu126 \
-        torch==2.13.0+cu126 \
-        torchvision==0.28.0+cu126 || fail
-      ;;
-    vulkan|mps|cpu)
-      # CPU wheels, explicitly. A bare `pip install torch` pulls the CUDA build
-      # from PyPI, which aborts on any non-NVIDIA box with a _preload_cuda_deps
-      # error -- that killed the whole bootstrap on an AMD laptop.
-      if [ "$GPU" = "mps" ]; then
-        venv/bin/python -m pip install torch==2.13.0 torchvision==0.28.0 || fail
-      else
-        venv/bin/python -m pip install \
-          --index-url https://download.pytorch.org/whl/cpu \
-          torch==2.13.0 torchvision==0.28.0 || fail
-        echo "[bootstrap] NOTE: torch is the CPU build — image generation will be slow."
-      fi
-      ;;
-  esac
+# PyTorch depends on the graphics card, so card_setup.py picks the build and
+# requirements_versions.txt does not pin one: the current build for RTX
+# 20-series and newer, the older one for the cards and drivers that one left
+# behind, the ROCm build for AMD (it brings its own ROCm, so the system needs
+# none; TORCH_ROCM_INDEX picks another level), and the CPU build where there is
+# no card PyTorch can use ("vulkan" is such a card: it runs the AI assistant,
+# not PyTorch). A bare `pip install torch` must never run here: it pulls the
+# CUDA build, which aborts on a machine without an NVIDIA card.
+# It runs on every start, before the requirements so they find PyTorch
+# installed, and says nothing when the right build is there: a new card or a
+# newer driver is picked up by itself. `python card_setup.py show` says what it
+# found.
+venv/bin/python card_setup.py torch || fail
 
+if [ -n "$NEEDDEPS" ]; then
   echo "[bootstrap] installing requirements ..."
-  # requirements_versions.txt pins the CUDA build explicitly (torch==2.13.0+cu126
-  # via the cu126 index). On any non-NVIDIA box that pin does NOT match the torch
-  # we just installed -- a +rocm7.1 or +cpu wheel is a different local version --
-  # so pip would happily REPLACE the working torch with the CUDA one and Forge
-  # would then die at startup with "Found no NVIDIA driver". Strip those three
-  # lines for non-NVIDIA; everything else in the file still applies.
-  venv/bin/python -m pip install --no-build-isolation -r "$REQ_INSTALL" || fail
+  venv/bin/python -m pip install --no-build-isolation -r requirements_versions.txt || fail
   echo "$REQHASH" > venv/.deps_installed
   echo "[bootstrap] environment ready."
 fi
@@ -427,8 +383,10 @@ EXTRA_ARGS=""
 AUTOLAUNCH="--autolaunch"
 [ -n "${FORGE_NO_BROWSER:-}" ]   && AUTOLAUNCH=""
 
-# cuda-malloc is a no-op on ROCm; we omit it there to be honest about what it
-# does. --skip-torch-cuda-test is a store_true flag: it must be passed BARE or
+# --cuda-malloc is no longer passed: that allocator takes 2.5 to 3 GB more of
+# the card than a pass uses and keeps it, so a run that is tight on memory
+# overflows into system memory and crawls. PyTorch's own allocator is as fast.
+# --skip-torch-cuda-test is a store_true flag: it must be passed BARE or
 # not at all -- "--skip-torch-cuda-test=true" makes argparse abort with
 # "ignored explicit argument", which stopped launch.py on every platform.
 # Non-CUDA wheels (cpu/mps/vulkan) can't pass the test, so skip it there.
@@ -436,7 +394,7 @@ AUTOLAUNCH="--autolaunch"
 # a card ROCm can't drive should surface as a clear runtime error, not a
 # bootstrap abort.
 case "$GPU" in
-  nvidia) LAUNCH_FLAGS="--cuda-malloc" ;;
+  nvidia) LAUNCH_FLAGS="" ;;
   *)      LAUNCH_FLAGS="--skip-torch-cuda-test" ;;
 esac
 
@@ -455,7 +413,7 @@ while :; do
   venv/bin/python launch.py \
     --listen --port "${FORGE_PORT:-7860}" \
     --api \
-    ${LAUNCH_FLAGS:---cuda-malloc} \
+    ${LAUNCH_FLAGS} \
     --no-half-vae --disable-xformers \
     --skip-python-version-check \
     --ckpt-dir    "${FORGE_MODELS_DIR:-./models}/checkpoints/$CKMODE" \
