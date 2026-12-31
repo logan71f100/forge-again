@@ -170,6 +170,11 @@ def on_ui_settings():
         shared.OptionInfo(True, "Let the local model think before it answers (slower, better with several steps)", section=section),
     )
     shared.opts.add_option(
+        "forge_ai_caption",
+        shared.OptionInfo(False, "Caption pictures (the Interrogate button) with the assistant's model, not BLIP: fuller captions, "
+                                 "but slower, because the image model moves off the card while it looks", section=section),
+    )
+    shared.opts.add_option(
         "forge_ai_provider",
         shared.OptionInfo("local", "AI provider: 'local' (llama-server on this computer), 'claude' (Anthropic API) or 'claude_code'", section=section),
     )
@@ -798,6 +803,15 @@ else:
     def _assign_to_job(popen): pass  # no-op on Linux (process groups handle this)
 
 
+def _has_draft_head(path):
+    """True for a model file that carries its own draft head (tensors named blk.N.nextn.*)."""
+    try:
+        with open(path, "rb") as f:
+            return b".nextn." in f.read(32 << 20)   # shortcut: the tensor names sit in the first MBs, read the GGUF header properly if a file ever puts them later
+    except OSError:
+        return False
+
+
 def _sanitize_extra_args(raw):
     """Translate legacy text-gen-era args into native llama-server flags.
 
@@ -888,6 +902,11 @@ def _start_textgen_locked(model=None):
         # 2 slots (conversation + judge) even with a stale saved setting —
         # more slots = unified-KV eviction fights and prompt-processing thrash
         args += ["--parallel", "2"]
+    if "--spec-type" not in args and _has_draft_head(model_path):
+        # the model guesses its next two tokens and checks them in one pass: same answers,
+        # about 1.5x the writing speed, about 0.5 GB more of the card ("--spec-type none" turns it off)
+        args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
+        print("[forge-ai] this model can draft ahead: on (faster writing)")
     mmproj = _find_mmproj(want)
     if mmproj:
         args += ["--mmproj", mmproj]
@@ -1001,6 +1020,74 @@ def _llm_wake():
         return r.status_code == 200 and r.json().get("is_sleeping") is False
     except Exception:
         return False
+
+
+CAPTION_ASK = {
+    True: "Describe this picture in two or three plain sentences, as a prompt for an image generator: the subject, what they are "
+          "doing and wearing, the setting, the light, and the kind of picture (photo, drawing and so on). Give only the description.",
+    False: "Describe this picture as a comma-separated list of short tags, as a prompt for an image generator: subject, clothing, "
+           "pose, setting, light, style. At most 30 tags. Give only the tags.",
+}
+
+
+def _caption(pil_image):
+    """A caption from the assistant's model: sentences in Flux mode, tags otherwise.
+    The engine is left as it was found (asleep, awake or not running). Raises when it cannot answer."""
+    import io
+    want = str(_opt("forge_ai_model", "")) or None
+    running = _api_ready(0) and bool(_model_name_loaded())
+    asleep = running and _llm_sleeping()
+    if asleep or not running:
+        try:        # a caption runs as a job, which is when _make_room_for_llm stands back
+            import torch
+            if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] < _llm_needs(want):
+                _unload_forge_model()
+        except Exception as e:
+            print(f"[forge-ai] could not make room for the model: {e}")
+    try:
+        started = _start_textgen()
+        if not started.get("ok"):
+            raise RuntimeError(started.get("error") or "the model did not start")
+        until = time.time() + 120
+        while not (_api_ready(0) and _model_name_loaded()):
+            if time.time() > until:
+                raise RuntimeError("the model was not ready after 120 s")
+            time.sleep(0.5)
+        picture = pil_image.convert("RGB")
+        picture.thumbnail((1024, 1024))
+        jpeg = io.BytesIO()
+        picture.save(jpeg, "JPEG", quality=92)
+        ask = CAPTION_ASK[shared.opts.data.get("forge_preset") == "flux"]
+        r = requests.post(_api_base() + "/v1/chat/completions", timeout=300, json={
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": ask},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg.getvalue()).decode()}}]}],
+            "max_tokens": 300, "temperature": 0.3, "top_p": 0.95, "top_k": 20, "min_p": 0,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "id_slot": 1,       # not the conversation's slot: its saved pictures stay where they are
+        })
+        r.raise_for_status()
+        text = " ".join((r.json()["choices"][0]["message"].get("content") or "").split()).strip('"')
+        if not text:
+            raise RuntimeError("the model gave no text")
+        return text
+    finally:
+        if not running:
+            _stop_textgen("kill")
+        elif asleep:
+            _stop_textgen("soft")
+
+
+def _caption_or_blip(blip):
+    def interrogate(pil_image):
+        if bool(_opt("forge_ai_caption", False)) and _provider() == "local":
+            try:
+                return _caption(pil_image)
+            except Exception as e:
+                print(f"[forge-ai] the assistant's model could not caption the picture ({e}); BLIP does it")
+        return blip(pil_image)
+    interrogate.by_assistant = True
+    return interrogate
 
 
 def _wait_textgen_gone(timeout=8.0):
@@ -1292,6 +1379,9 @@ def on_app_started(demo, app):
             print("[forge-ai] enabled sam_use_local_groundingdino (skips the failing pip build)")
     except Exception as e:
         print(f"[forge-ai] could not set sam_use_local_groundingdino: {e}")
+
+    if not getattr(shared.interrogator.interrogate, "by_assistant", False):
+        shared.interrogator.interrogate = _caption_or_blip(shared.interrogator.interrogate)
 
     # start the LLM alongside Forge (it dies with Forge via the job object)
     if bool(_opt("forge_ai_auto_start", True)):

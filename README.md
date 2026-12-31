@@ -62,7 +62,7 @@ Everything Forge and A1111 do is here: txt2img, img2img, inpainting and outpaint
 
 ## Performance
 
-See [docs/performance.md](docs/performance.md) for what makes generation faster on an 11 GB card (First Block Cache, FlashAttention on RTX 20-series cards, the new samplers, CFG-Zero*, the launch flags and swap settings), what is not worth trying on Turing-class GPUs, and the dependency roadmap.
+See [docs/performance.md](docs/performance.md) for what makes generation faster on an 11 GB card (First Block Cache, FlashAttention on RTX 20-series cards, INT8 math for GGUF models, the new samplers, CFG-Zero*, the launch flags and swap settings), what is not worth trying on Turing-class GPUs, and the dependency roadmap.
 
 ## Requirements
 
@@ -205,6 +205,10 @@ Both are included at a pinned upstream commit so their authors can see exactly w
 ### Downloaded on first start, on RTX 20-series cards
 
 - **[flash-attention-legacy](https://github.com/sirCamp/flash-attention-legacy)** by sirCamp (MIT) — FlashAttention for the cards the usual builds leave out. A copy compiled from its 1.1.0 source is kept with the forge-again releases and installed with its licence.
+
+### Downloaded when INT8 math is first turned on
+
+- **[comfy-kitchen](https://github.com/Comfy-Org/comfy-kitchen)** by Comfy Org (Apache-2.0) — the 8-bit kernels behind it, from PyPI.
 
 ### Models used by the detection pipeline
 

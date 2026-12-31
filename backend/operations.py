@@ -7,6 +7,7 @@ import contextlib
 
 from backend import stream, memory_management, utils
 from backend.misc import debug_trace
+from backend.operations_int8 import Int8Rotated, Int8Weight, usable
 from backend.patcher.lora import merge_lora_to_weight, add_online_loras
 
 
@@ -143,6 +144,10 @@ def main_stream_worker(weight, bias, signal):
     return
 
 
+def linear(x, weight, bias):
+    return weight.linear(x, bias) if isinstance(weight, Int8Weight) else torch.nn.functional.linear(x, weight, bias)
+
+
 def linear_weights(layer, x):
     """(weight, bias, signal) for a caller that runs a Linear a slice at a time,
     or None where the weight cannot be sliced: 4-bit layers keep it packed."""
@@ -182,7 +187,7 @@ def linear_by_piece(layer, x):
 
     def piece(start, size):
         weight, bias, source = held
-        return torch.nn.functional.linear(source, weight[start:start + size], None if bias is None else bias[start:start + size])
+        return linear(source, weight[start:start + size], None if bias is None else bias[start:start + size])
 
     with main_stream_worker(*ready):
         del ready
@@ -204,11 +209,14 @@ def linear_of_pieces(layer, pieces):
     weight, bias, signal = ready
     with main_stream_worker(weight, bias, signal):
         start = pieces[0].shape[-1]
-        out = torch.nn.functional.linear(pieces[0], weight[:, :start], bias)
+        out = linear(pieces[0], weight[:, :start], bias)
         flat = out.view(-1, out.shape[-1])
         for part in pieces[1:]:
             width = part.shape[-1]
-            flat.addmm_(part.reshape(-1, width), weight[:, start:start + width].t())
+            if isinstance(weight, Int8Weight):
+                out += linear(part, weight[:, start:start + width], None)
+            else:
+                flat.addmm_(part.reshape(-1, width), weight[:, start:start + width].t())
             start += width
     return out
 
@@ -546,12 +554,16 @@ class ForgeOperationsGGUF(ForgeOperations):
             if self.weight is not None and self.weight.dtype != x.dtype and getattr(self.weight, 'gguf_cls', None) is None:
                 self.weight = utils.tensor2parameter(self.weight.to(x.dtype))
 
+            if usable(self, x):
+                weight, bias, signal = weights_manual_cast(self, x, skip_weight_dtype=True, skip_bias_dtype=True)
+                return Int8Weight(*Int8Rotated.split(weight)), bias, signal
+
             return weights_manual_cast(self, x, weight_fn=dequantize_tensor, bias_fn=None, skip_bias_dtype=True)
 
         def forward(self, x):
             weight, bias, signal = self.weights_for(x)
             with main_stream_worker(weight, bias, signal):
-                return torch.nn.functional.linear(x, weight, bias)
+                return linear(x, weight, bias)
 
 
 @contextlib.contextmanager

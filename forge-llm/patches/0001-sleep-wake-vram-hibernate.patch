@@ -46,10 +46,25 @@ index 426c4874..c06718b7 100644
      llama-impl.cpp
      llama-io.cpp
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index c556c7f4..dd4c143a 100644
+index c556c7f4..6f170c67 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1132,6 +1132,45 @@ void llama_context::sched_reserve() {
+@@ -933,11 +933,12 @@ llama_context * llama_context::sched_shared_parent() const {
+ 
+ void llama_context::sched_sync_family() {
+     llama_context * root = sched_child ? ctx_parent : this;
+-    if (root != this) {
++    // a context that is asleep (llama_sleep) has no scheduler and nothing in flight
++    if (root != this && root->sched) {
+         ggml_backend_sched_synchronize(root->sched.get());
+     }
+     for (llama_context * child : root->ctx_children) {
+-        if (child != this) {
++        if (child != this && child->sched) {
+             ggml_backend_sched_synchronize(child->sched.get());
+         }
+     }
+@@ -1132,6 +1133,45 @@ void llama_context::sched_reserve() {
              __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
  }
  
@@ -95,7 +110,7 @@ index c556c7f4..dd4c143a 100644
  void llama_context::synchronize() {
      if (!sched) {
          return;
-@@ -4951,6 +4990,14 @@ void llama_synchronize(llama_context * ctx) {
+@@ -4951,6 +4991,14 @@ void llama_synchronize(llama_context * ctx) {
      ctx->synchronize();
  }
  

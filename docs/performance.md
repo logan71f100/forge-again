@@ -42,6 +42,23 @@ ComfyUI (EasyCache), Forge Classic (sd-forge-blockcache) and reForge users run.
   20 steps, flash-heun LoRA, 896x1152) it was **1.52-1.59x** -- Heun's
   corrector call lands close to its predictor, so 14 of 39 forwards skip.
   **On by default in flux mode** (set_mode.py), off in sd and xl:
+- **Heun is handled on its own.** Heun runs the model twice at
+  each noise level: once to finish a step, once to start the next. Those two
+  results are about 2% apart on Chroma, against about 10% for the same pass one
+  step back, so the second takes the result of the first and nothing else is
+  skipped in such a run. Chroma Q8, 1024x1024, 16 Heun steps, CFG 1.4, no
+  LoRA, on the 2080 Ti: cache off 95 s; before this change 63 s at a mean
+  pixel difference of 11.3/255 from the uncached picture; now 59 s at 3.7/255,
+  and 48 s at 3.8/255 with "Start skipping at" set to 0. Flux (12 Heun steps):
+  28 s at 5.8/255 before, 24 s at 4.0/255 now, 37 s uncached. SDXL (20 Heun
+  steps): 8.1 s before, 7.1 s now, 12.1 s uncached, same picture change. Leave
+  "Start skipping at" above 0 on Flux and SDXL: there the first steps move the
+  composition. Pictures from one-pass samplers (Euler and the like) are
+  unchanged, bit for bit.
+- **Forecasting skipped steps (Spectrum) was measured and left out.** On
+  Chroma (16 Heun, 30 and 50 Euler steps) and Flux (28 Euler steps) a forecast
+  from earlier steps was further from the real result than reusing the last
+  one, at one, two and three steps ahead.
 - **Measured on SDXL and SD 1.5, and left off there.** JuggernautXL, DPM++ 2M
   SDE, 30 steps: only 1.08-1.11x (2-3 of 30 skipped -- the SDE sampler's
   per-step noise keeps the first stage from settling). SD 1.5 epicrealism,
@@ -150,6 +167,24 @@ power draw, `--vram-fraction` turns that into a fast, recoverable OOM.
   "Full" on a card that swaps.
 - **Diffusion in Low Bits = Automatic** already stores in float8 only when
   fp16 would not fit.
+- **INT8 math** (Model precision -> "INT8 math (GGUF)", off by default) runs the
+  big layers of GGUF Flux and Chroma models in 8-bit whole numbers with
+  [comfy-kitchen](https://github.com/Comfy-Org/comfy-kitchen) (Apache-2.0, 95 MB,
+  downloaded on first use). On the 2080 Ti a whole Chroma pass takes 1.02 s in
+  place of 1.27 s (1.24x, worked out from one block of each kind), and 1.19x a
+  step in a real run with a LoRA and part of the model swapped. The gain shrinks
+  as pictures grow: 1.11x a step (21.4 s to 19.2 s) on a big one with three
+  LoRAs, where attention, which this does not touch, takes more of the time. The working
+  numbers are rounded too, so pictures shift a little: 2.9/255 on average at 16
+  Heun steps. It saves no memory. LoRAs are merged into these layers and
+  rounded up or down by chance: rounding to the nearest step erased 98% of the
+  Chroma flash LoRA, and CFG 1 pictures fell apart. With that and CFG 1, INT8 is
+  4 to 7/255 from 16-bit (two seeds).
+- **LoRAs merged into 8, 5 and 4-bit weights** are rounded the same way: GGUF Q8_0,
+  Q5_0 and Q4_0, and fp8. Nearest rounding kept 0 to 10% of the Chroma flash LoRA;
+  now it is 96 to 100%. A Q8_0 picture at CFG 1 went from 32/255 to 2/255 from the
+  16-bit way. It adds a little noise, most at 4-bit, so "(fp16 LoRA)" stays the best
+  choice there. bitsandbytes nf4 and fp4 do their own rounding and are not changed.
 
 ### Fewer steps: distillation LoRAs
 

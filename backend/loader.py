@@ -143,6 +143,9 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
             storage_dtype = memory_management.unet_dtype(model_params=state_dict_parameters, supported_dtypes=guess.supported_inference_dtypes)
 
             unet_storage_dtype_overwrite = backend.args.dynamic_args.get('forge_unet_storage_dtype')
+            int8_math = unet_storage_dtype_overwrite == 'int8'
+            if int8_math:
+                unet_storage_dtype_overwrite = None     # the file's own format is loaded first
 
             if unet_storage_dtype_overwrite is not None and state_dict_dtype in ['nf4', 'fp4', 'gguf']:
                 # The checkpoint is already a packed-quant format that carries its own storage
@@ -191,6 +194,12 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
                     model = model_loader(unet_config).to(**to_args)
 
             load_state_dict(model, state_dict)
+
+            if int8_math and storage_dtype == 'gguf' and load_device.type == 'cuda':
+                from backend.operations_int8 import convert
+                convert(model, load_device)
+            elif int8_math:
+                print('INT8 math needs a GGUF model and an NVIDIA card: loaded as usual.')
 
             if hasattr(model, '_internal_dict'):
                 model._internal_dict = unet_config

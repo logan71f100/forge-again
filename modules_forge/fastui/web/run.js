@@ -267,6 +267,24 @@ F.canvas = function(args) {
         };
     }
     const canvas = new window.ForgeCanvas(...args);
+    // A number with arrows beside each brush slider, as the settings sliders have.
+    for (const r of document.querySelectorAll(`#toolbar_${CSS.escape(uuid)} .forge-toolbar-range`)) {
+        const n = make("input"), wrap = make("span", "numwrap"), label = r.previousElementSibling;
+        n.type = "number";
+        n.step = 1;
+        n.setAttribute("aria-label", label.textContent.trim());
+        const show = () => [n.min, n.max, n.value] = [r.min, r.max, r.value];
+        const put = v => {
+            r.value = Math.round(v) || 0;       // the slider keeps it within its own ends
+            show();
+            r.dispatchEvent(new Event("input", {bubbles: true}));
+        };
+        show();
+        r.addEventListener("input", show);
+        n.addEventListener("change", () => put(+n.value));
+        wrap.append(n, arrows(n, put, () => {}));
+        r.after(wrap);      // not in the label: the canvas hides that when it is small
+    }
     for (const [cls, bind] of [["background", "uploadBase64"], ["foreground", "uploadBase64DrawingCanvas"]]) {
         const t = document.querySelector(`#${CSS.escape(uuid)}.logical_image_${cls} textarea`);
         if (t?.value) F.guard("show canvas picture", () => canvas[bind](t.value.replace(/^forge-file:/, "gradio_api/file=")));
