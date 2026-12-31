@@ -62,6 +62,9 @@ input[type=color]{width:56px;height:30px;border:1px solid var(--line2);border-ra
 .numwrap{display:flex;height:24px;border:1px solid var(--line2);border-radius:var(--r6);background:var(--field);overflow:hidden;flex:0 0 auto}
 .numwrap input[type=number]{width:52px;border:0;background:none;padding:0 2px;text-align:center;font-size:13px;box-shadow:none!important;appearance:textfield}
 .numwrap:focus-within{border-color:var(--primary)}
+.forge-range-row{flex-direction:row;flex-wrap:wrap;gap:4px;width:150px}
+.forge-toolbar-label{flex-basis:100%;justify-content:center}
+.forge-range-row .forge-toolbar-range{flex:1;min-width:0}
 .numwrap input::-webkit-inner-spin-button{display:none}
 .arrows{display:flex;flex-direction:column;width:20px;border-left:1px solid var(--line2)}
 .arrows button{flex:1;min-height:0;padding:0;border:0;background:none;display:grid;place-items:center;touch-action:none;user-select:none}
@@ -241,6 +244,7 @@ pre{padding:8px 10px;overflow:auto;white-space:pre-wrap}
 .pic.paint canvas{position:absolute;inset:0;width:100%;height:100%;opacity:.7;cursor:crosshair;touch-action:none}
 .paint-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;cursor:default;width:100%;padding:2px 36px 2px 0}
 .paint-bar input{width:120px}
+.paint-bar input[type=range]{min-width:100px}
 .clr{position:absolute;top:6px;right:6px;width:28px;height:28px;border:0;border-radius:6px;background:#000a;color:#fff}
 .file-row{display:flex;gap:10px;align-items:center;padding:4px 0}
 .file-row a{flex:1;overflow-wrap:anywhere}

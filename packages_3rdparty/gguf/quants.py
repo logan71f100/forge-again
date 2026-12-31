@@ -55,6 +55,12 @@ def np_roundf(n: np.ndarray) -> np.ndarray:
 class QuantError(Exception): ...
 
 
+def chance(x: torch.Tensor) -> torch.Tensor:
+    """Half a step up or down, to add before rounding a weight with a LoRA merged in. The LoRA often changes
+    it by less than half a step: rounded to the nearest one that is lost, by chance it is kept on average."""
+    return torch.rand(x.shape, device=x.device, generator=torch.Generator(x.device).manual_seed(1)) - 0.5
+
+
 _type_traits: dict[GGMLQuantizationType, type[__Quant]] = {}
 
 
@@ -334,7 +340,7 @@ class Q4_0(__Quant, qtype=GGMLQuantizationType.Q4_0):
         d = max_vals / -8
         id = torch.where(d == 0, torch.tensor(0.0, device=d.device), 1.0 / d)
 
-        qs = torch.trunc((blocks * id) + 8.5).clip(0, 15).to(torch.uint8)
+        qs = torch.floor((blocks * id) + 8.5 + chance(blocks)).clip(0, 15).to(torch.uint8)
 
         qs = qs.reshape((n_blocks, block_size // 2, 2))
         qs = qs[..., 0] | (qs[..., 1] << 4)
@@ -478,7 +484,7 @@ class Q5_0(__Quant, qtype=GGMLQuantizationType.Q5_0):
         d = max_val / -16
         id = torch.where(d == 0, torch.tensor(0.0, device=d.device), 1.0 / d)
 
-        q = torch.trunc((blocks.float() * id.float()) + 16.5).clamp(0, 31).to(torch.uint8)
+        q = torch.floor((blocks.float() * id.float()) + 16.5 + chance(blocks)).clamp(0, 31).to(torch.uint8)
 
         qs = q.view(n_blocks, 2, block_size // 2)
         qs = (qs[..., 0, :] & 0x0F) | (qs[..., 1, :] << 4)
@@ -615,7 +621,7 @@ class Q8_0(__Quant, qtype=GGMLQuantizationType.Q8_0):
         # Copyright Forge 2024, AGPL V3 + CC-BY SA
         d = torch.abs(blocks).max(dim=1, keepdim=True).values / 127
         ids = torch.where(d == 0, torch.zeros_like(d), 1 / d)
-        qs = torch.round(blocks * ids)
+        qs = torch.round(blocks * ids + chance(blocks)).clamp(-127, 127)
         d = d.to(parent.computation_dtype).view(torch.int8)
         qs = qs.to(torch.int8)
         return torch.cat([d, qs], dim=1)

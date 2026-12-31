@@ -1200,13 +1200,25 @@ function paint(c, img, pic, zone) {
     const color = p.brush_color || [p.brush?.default_color, p.brush?.colors?.[0]].find(x => x && x !== "auto" && typeof x === "string") || "#ffffff";
     let base = null, erase = false;
     pic.classList.add("paint");
-    const size = make("input");
+    const size = make("input"), num = make("input"), numwrap = make("div", "numwrap");
     size.type = "range";
-    size.min = 1;
-    size.max = 200;
-    size.value = c.brush ??= p.brush?.default_size > 0 ? p.brush.default_size : 40;
-    size.setAttribute("aria-label", "Brush size");
-    size.addEventListener("input", () => c.brush = +size.value);
+    num.type = "number";
+    c.brush ??= p.brush?.default_size > 0 ? p.brush.default_size : 40;
+    for (const i of [size, num]) {
+        i.min = 1;
+        i.max = 200;
+        i.step = 1;
+        i.value = c.brush;
+        i.setAttribute("aria-label", "Brush size");
+    }
+    const brush = (v, typing) => {
+        size.value = c.brush = Math.min(200, Math.max(1, Math.round(v) || 1));
+        if (!typing) num.value = c.brush;       // a number half typed is left alone
+    };
+    size.addEventListener("input", () => brush(+size.value));
+    num.addEventListener("input", () => brush(+num.value, true));
+    num.addEventListener("change", () => brush(+num.value));
+    numwrap.append(num, arrows(num, brush, () => {}));
     const draw = s => {
         ctx.globalCompositeOperation = s.erase ? "destination-out" : "source-over";
         ctx.strokeStyle = ctx.fillStyle = color;
@@ -1268,7 +1280,7 @@ function paint(c, img, pic, zone) {
         b.addEventListener("click", () => act(b));
         bar.append(b);
     };
-    bar.append(make("span", "", "Brush"), size);
+    bar.append(make("span", "", "Brush"), size, numwrap);
     button("Erase", "Erase instead of paint. The right mouse button always erases.", b => b.classList.toggle("primary", erase = !erase));
     button("Undo", "Take back the last stroke", () => {
         if (!strokes.pop()) return;

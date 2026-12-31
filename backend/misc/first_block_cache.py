@@ -26,6 +26,15 @@ saved result -- a wrong picture, or a crash where the two have a different
 number of text tokens. A mismatch that remains (different batch shape, a
 different number of tokens) just computes the step in full -- the cache can
 only skip work, never produce output from the wrong stream.
+
+Heun asks twice at each noise level: once to finish a step, once to start the
+next. The second of the two is far closer to the first (about 2% apart on
+Chroma) than either is to the same pass one step back (about 10%), so it is
+compared with the pass just made and takes its result. A run that has such
+pairs skips only those: adding skips from the step before on top cost three
+times the picture change for no extra speed (Chroma, 16 steps). Pairs wait
+for `start` like every other skip: before it they are harmless on Chroma but
+move the composition on Flux and SDXL.
 """
 import torch
 
@@ -58,6 +67,7 @@ class FirstBlockCache:
         self.last_t = None
         self.stream = None  # which prompts the coming pass carries; the sampler sets it
         self.seen = {}      # stream -> calls so far at this timestep
+        self.paired = set() # streams the sampler asks for twice at one noise level
         self.hits = 0
         self.calls = 0
 
@@ -95,13 +105,27 @@ class FirstBlockCache:
         of text tokens: once that changes, the cached result no longer applies."""
         if key is None:
             return False
+
+        def fits(e):
+            return e is not None and e['hidden_residual'] is not None and e['first_residual'].shape == first_residual.shape and e['tag'] == tag
+
+        pair = self.entries.get((key[0], key[1] - 1))
+        if fits(pair) and pair['t'] == self.last_t:             # computed in full a moment ago, at this noise level
+            diff = relative_l1_distance(pair['first_residual'], first_residual)
+            debug_trace.add(cache_change=round(diff, 4), cache_limit=self.threshold, same_noise_level=True)
+            if diff < self.threshold:
+                # only a real match marks the run: a batch computed in two parts also asks twice, for different pictures
+                self.paired.add(key[0])
+                self.entries[key] = dict(pair)
+                self.hits += 1
+                debug_trace.add(skipped=True)
+                return True
         entry = self.entries.get(key)
-        if entry is None or entry['hidden_residual'] is None or entry['first_residual'].shape != first_residual.shape or entry['tag'] != tag:
-            self.entries[key] = {'first_residual': first_residual, 'hidden_residual': None, 'hits': 0, 'tag': tag}
+        if not fits(entry):
+            self.entries[key] = {'first_residual': first_residual, 'hidden_residual': None, 'hits': 0, 'tag': tag, 't': self.last_t}
             return False
-        if self.max_consecutive >= 0 and entry['hits'] >= self.max_consecutive:
-            entry['first_residual'] = first_residual
-            entry['hits'] = 0
+        if key[0] in self.paired or self.max_consecutive >= 0 and entry['hits'] >= self.max_consecutive:
+            entry.update(first_residual=first_residual, hits=0, t=self.last_t)
             return False
         prev = entry['first_residual']
         diff = relative_l1_distance(prev, first_residual)
@@ -111,8 +135,7 @@ class FirstBlockCache:
             self.hits += 1
             debug_trace.add(skipped=True, skips_in_a_row=entry['hits'])
             return True
-        entry['first_residual'] = first_residual
-        entry['hits'] = 0
+        entry.update(first_residual=first_residual, hits=0, t=self.last_t)
         return False
 
     def store(self, key, hidden_residual):

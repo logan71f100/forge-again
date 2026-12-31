@@ -1,4 +1,5 @@
 import torch
+from gguf.quants import chance
 
 import packages_3rdparty.webui_lora_collection.lora as lora_utils_webui
 import packages_3rdparty.comfyui_lora_collection.lora as lora_utils_comfyui
@@ -9,6 +10,9 @@ from backend.misc import home_copies
 
 extra_weight_calculators = {}
 lora_collection_priority = [lora_utils_webui, lora_utils_comfyui]
+
+# 8-bit floats: binary digits after the point, smallest exponent
+FLOAT8 = {torch.float8_e4m3fn: (3, -6), torch.float8_e5m2: (2, -14)}
 
 
 def get_function(function_name: str):
@@ -348,6 +352,10 @@ def merge_lora_to_weight(patches, weight, key="online_lora", computation_dtype=t
             weight = old_weight
 
     if weight_dtype_backup is not None:
+        if weight_dtype_backup in FLOAT8:
+            digits, smallest = FLOAT8[weight_dtype_backup]
+            step = torch.exp2(weight.abs().log2().floor().clamp(min=smallest) - digits)
+            weight = torch.round(weight / step + chance(weight)) * step
         weight = weight.to(dtype=weight_dtype_backup)
 
     return weight
@@ -426,6 +434,12 @@ def set_parameter_devices(model, parameter_devices):
 
 
 from backend import operations
+from backend.operations_int8 import Int8Rotated
+
+
+def is_int8(model, key):
+    """INT8 layers get their LoRAs merged in, never applied online (see operations_int8)."""
+    return getattr(utils.get_attr(model, key), 'gguf_cls', None) is Int8Rotated
 
 
 class LoraLoader:
@@ -442,18 +456,19 @@ class LoraLoader:
         if hashes == self.loaded_hash and not force_refresh:
             return
 
-        # Merging writes new weights: what waits in system memory is then not
-        # what the card holds, and must not be put back over it.
-        if self.backup or not all(online_mode for (_, _, _, online_mode) in lora_patches.keys()):
-            home_copies.forget(self.model)
-
         # Merge Patches
 
         all_patches = {}
 
         for (_, _, _, online_mode), patches in lora_patches.items():
             for key, current_patches in patches.items():
-                all_patches[(key, online_mode)] = all_patches.get((key, online_mode), []) + current_patches
+                online = online_mode and not is_int8(self.model, key)
+                all_patches[(key, online)] = all_patches.get((key, online), []) + current_patches
+
+        # Merging writes new weights: what waits in system memory is then not
+        # what the card holds, and must not be put back over it.
+        if self.backup or not all(online_mode for (_, online_mode) in all_patches):
+            home_copies.forget(self.model)
 
         # Initialize
 

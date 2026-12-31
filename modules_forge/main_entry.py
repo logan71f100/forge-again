@@ -46,6 +46,7 @@ forge_unet_storage_dtype_options = {
     "bnb-fp4 (fp16 LoRA)": ("fp4", True),
     "float8-e5m2": (torch.float8_e5m2, False),
     "float8-e5m2 (fp16 LoRA)": (torch.float8_e5m2, True),
+    "INT8 math (GGUF)": ("int8", False),
 }
 
 module_list = {}
@@ -312,7 +313,8 @@ def make_checkpoint_manager_ui():
 
             _heading(
                 "Model precision",
-                'Lower precision uses less memory. Was "Diffusion in Low Bits".',
+                'Lower precision uses less memory. "INT8 math" makes GGUF Flux and Chroma models faster '
+                'for a slightly different picture; its first use downloads 95 MB. Was "Diffusion in Low Bits".',
                 "fh-gpu",
             )
             ui_forge_unet_storage_dtype_options = gr.Dropdown(
@@ -374,7 +376,8 @@ def make_checkpoint_manager_ui():
                         ),
                         (
                             "Start skipping at",
-                            'The first steps set the composition, so they run in full. 0.15 is 15% of the steps. Was "Start".',
+                            'The first steps set the composition, so they run in full. 0.15 is 15% of the steps. '
+                            'With the Heun sampler on Chroma, 0 is faster and changes next to nothing. Was "Start".',
                         ),
                         (
                             "Stop skipping at",
